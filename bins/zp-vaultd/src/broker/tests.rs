@@ -133,12 +133,87 @@ impl Fixture {
     }
 
     /// The record of a request in the vault.
+    /// Read quietly: looking does not keep the vault unlocked.
     fn record(&mut self, id: &[u8]) -> AgentRequest {
         let id = convert::item_id(id).unwrap();
-        match &self.vault.get_content::<Password>(id).unwrap() {
+        match &self
+            .vault
+            .quietly(|vault| vault.get_content::<Password>(id))
+            .unwrap()
+        {
             Content::AgentRequest(record) => record.clone(),
             _ => panic!("not the record of a request"),
         }
+    }
+
+    /// What a user interface is shown: `AgentPending`.
+    fn pending(&mut self) -> Vec<proto::AgentRequestState> {
+        match self.agents.pending(Some(&mut self.vault)).unwrap() {
+            response::Body::AgentRequestList(list) => list.requests,
+            _ => panic!("not a list of requests"),
+        }
+    }
+
+    fn decide(
+        &mut self,
+        id: &[u8],
+        approve: bool,
+        verified: bool,
+    ) -> Result<proto::AgentRequestState, proto::Error> {
+        state_of(self.agents.decide(&mut self.vault, id, approve, verified))
+    }
+
+    fn may_approve(&mut self, id: &[u8]) -> Result<bool, proto::Error> {
+        self.agents.may_approve(&mut self.vault, id)
+    }
+
+    fn log(&mut self, limit: u32) -> Vec<proto::AgentRequestState> {
+        match self.agents.audit_log(&mut self.vault, limit).unwrap() {
+            response::Body::AgentRequestList(list) => list.requests,
+            _ => panic!("not a list of requests"),
+        }
+    }
+
+    fn this_device(&self) -> Vec<u8> {
+        self.vault.device_id().as_bytes().to_vec()
+    }
+
+    /// The record of a request that `device` received at `requested_ms`,
+    /// as sync brings it.
+    fn received_by(&mut self, device: &[u8], requested_ms: u64) -> ItemId {
+        let mut record = AgentRequest::default();
+        record.agent = "claude-code 2.1.0".into();
+        record.origin = EXAMPLE.into();
+        record.login_item_id = self.example.as_bytes().to_vec();
+        record.login_title = "Example".into();
+        record.login_username = "dave".into();
+        record.requested_ms = requested_ms;
+        record.state = AgentState::Pending as i32;
+        record.device_id = device.to_vec();
+        self.vault.insert(record).unwrap()
+    }
+
+    /// A decision `device` made on `request`, as sync brings it.
+    fn decision(&mut self, request: &[u8], verdict: AgentVerdict, device: &[u8]) -> ItemId {
+        let mut decision = AgentDecision::default();
+        decision.request_item_id = request.to_vec();
+        decision.verdict = verdict as i32;
+        decision.decided_ms = self.time();
+        decision.device_id = device.to_vec();
+        self.vault.insert(decision).unwrap()
+    }
+
+    /// Every decision in the vault.
+    fn decisions(&mut self) -> Vec<AgentDecision> {
+        self.vault
+            .quietly(|vault| vault.list::<Password>())
+            .unwrap()
+            .into_iter()
+            .filter_map(|(_, content)| match content {
+                Content::AgentDecision(decision) => Some(decision),
+                _ => None,
+            })
+            .collect()
     }
 
     /// No auto-lock: for what takes longer than the user would be away.
@@ -546,4 +621,265 @@ fn only_requests_of_this_run_are_known() {
         assert_eq!(code(f.status(&id).unwrap_err()), ErrorCode::ItemNotFound);
         assert_eq!(code(f.cancel(&id).unwrap_err()), ErrorCode::ItemNotFound);
     }
+}
+
+/// Another device of the vault: the phone.
+const PHONE: [u8; 16] = [9; 16];
+
+#[test]
+fn a_user_interface_sees_what_waits_and_is_known_to_be_there() {
+    let mut f = Fixture::new();
+    assert!(!f.agents.approver());
+    let first = f.request(EXAMPLE, None).unwrap();
+    assert!(!first.approver, "nobody asked yet");
+    let shown = f.pending();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].request_id, first.request_id);
+    assert_eq!(shown[0].title, "Example");
+    assert!(shown[0].approver);
+    // Someone is there for three seconds after asking.
+    assert!(f.status(&first.request_id).unwrap().approver);
+    f.advance(APPROVER_MS - 1);
+    assert!(f.agents.approver());
+    f.advance(1);
+    assert!(!f.agents.approver());
+    assert!(!f.status(&first.request_id).unwrap().approver);
+
+    // Approved and unused requests are shown too, the newest first; ended
+    // ones are not.
+    f.decide(&first.request_id, true, true).unwrap();
+    f.advance(1000);
+    let second = f.request(EXAMPLE, None).unwrap();
+    let shown: Vec<_> = f.pending().into_iter().map(|s| s.request_id).collect();
+    assert_eq!(shown, [second.request_id.clone(), first.request_id.clone()]);
+    f.cancel(&first.request_id).unwrap();
+    let shown: Vec<_> = f.pending().into_iter().map(|s| s.request_id).collect();
+    assert_eq!(shown, [second.request_id]);
+
+    // Asked before the vault is even opened: nothing to show.
+    let mut fresh = Agents::with_clock(Clock::system());
+    let response::Body::AgentRequestList(list) = fresh.pending(None).unwrap() else {
+        panic!("not a list of requests");
+    };
+    assert!(list.requests.is_empty());
+    assert!(fresh.approver());
+}
+
+#[test]
+fn approving_grants_two_minutes_and_counts_as_the_users_doing() {
+    let mut f = Fixture::new();
+    f.set_auto_lock(Duration::from_secs(300));
+    f.advance(200_000);
+    let state = f.request(EXAMPLE, None).unwrap();
+    f.advance(80_000);
+    assert!(f.may_approve(&state.request_id).unwrap());
+    let approved = f.decide(&state.request_id, true, true).unwrap();
+    assert_eq!(approved.state(), proto::AgentState::Approved);
+    assert_eq!(approved.decided_ms, f.time());
+    assert_eq!(approved.decided_by, f.this_device());
+    assert_eq!(approved.remaining_ms, GRANT_MS);
+
+    // More than five minutes after the user last used the vault before the
+    // approval: the approval counted, and the grant is still there.
+    f.advance(100_000);
+    let status = f.status(&state.request_id).unwrap();
+    assert_eq!(status.state(), proto::AgentState::Approved);
+    assert_eq!(status.remaining_ms, GRANT_MS - 100_000);
+    let record = f.record(&state.request_id);
+    assert_eq!(record.state(), AgentState::Approved);
+    assert_eq!(record.decided_by, f.this_device());
+    // Nothing more to approve, and nobody is asked again.
+    assert!(!f.may_approve(&state.request_id).unwrap());
+
+    // Unused, it runs out two minutes after the approval; an approved
+    // request holds off nothing.
+    f.advance(GRANT_MS - 100_000);
+    let status = f.status(&state.request_id).unwrap();
+    assert_eq!(status.state(), proto::AgentState::Expired);
+    assert_eq!(status.ended_ms, approved.decided_ms + GRANT_MS);
+    f.request(EXAMPLE, None).unwrap();
+}
+
+#[test]
+fn an_approval_needs_the_user_verified() {
+    let mut f = Fixture::new();
+    let state = f.request(EXAMPLE, None).unwrap();
+    let unchanged = f.decide(&state.request_id, true, false).unwrap();
+    assert_eq!(unchanged.state(), proto::AgentState::Pending);
+    assert_eq!(unchanged.decided_ms, 0);
+    assert_eq!(f.record(&state.request_id).state(), AgentState::Pending);
+    // Not another device's either.
+    let theirs = f.received_by(&PHONE, START);
+    let unchanged = f.decide(theirs.as_bytes(), true, false).unwrap();
+    assert_eq!(unchanged.decided_ms, 0);
+    assert!(f.decisions().is_empty());
+}
+
+#[test]
+fn denying_ends_the_request_and_holds_off_the_next() {
+    let mut f = Fixture::new();
+    let state = f.request(EXAMPLE, None).unwrap();
+    f.advance(5000);
+    let denied = f.decide(&state.request_id, false, false).unwrap();
+    assert_eq!(denied.state(), proto::AgentState::Denied);
+    assert_eq!(denied.decided_ms, START + 5000);
+    assert_eq!(denied.ended_ms, START + 5000);
+    assert_eq!(denied.decided_by, f.this_device());
+    assert_eq!(f.record(&state.request_id).state(), AgentState::Denied);
+    assert_eq!(code(f.request(EXAMPLE, None).unwrap_err()), ErrorCode::Busy);
+    f.advance(COOL_DOWN_MS);
+    f.request(EXAMPLE, None).unwrap();
+}
+
+#[test]
+fn what_ended_cannot_be_decided() {
+    let mut f = Fixture::new();
+    let state = f.request(EXAMPLE, None).unwrap();
+    f.advance(ANSWER_MS);
+    assert!(!f.may_approve(&state.request_id).unwrap());
+    for approve in [true, false] {
+        let after = f.decide(&state.request_id, approve, approve).unwrap();
+        assert_eq!(after.state(), proto::AgentState::Expired);
+        assert_eq!(after.decided_ms, 0);
+    }
+    for id in [
+        vec![7; 16],
+        b"short".to_vec(),
+        f.example.as_bytes().to_vec(),
+    ] {
+        assert_eq!(
+            code(f.may_approve(&id).unwrap_err()),
+            ErrorCode::ItemNotFound
+        );
+        assert_eq!(
+            code(f.decide(&id, false, false).unwrap_err()),
+            ErrorCode::ItemNotFound
+        );
+    }
+    // Locked, nothing is decided.
+    let mut f = Fixture::new();
+    let state = f.request(EXAMPLE, None).unwrap();
+    f.agents.lock(&mut f.vault);
+    f.vault.lock_all();
+    assert_eq!(
+        code(f.may_approve(&state.request_id).unwrap_err()),
+        ErrorCode::Locked
+    );
+    assert_eq!(
+        code(f.decide(&state.request_id, true, true).unwrap_err()),
+        ErrorCode::Locked
+    );
+}
+
+#[test]
+fn a_request_another_device_received_is_answered_with_a_decision() {
+    let mut f = Fixture::new();
+    let theirs = f.received_by(&PHONE, START);
+    f.advance(30_000);
+    assert!(f.may_approve(theirs.as_bytes()).unwrap());
+    let state = f.decide(theirs.as_bytes(), true, true).unwrap();
+    // The device that received it follows when sync brings the decision.
+    assert_eq!(state.state(), proto::AgentState::Pending);
+    assert_eq!(state.decided_ms, START + 30_000);
+    assert_eq!(state.decided_by, f.this_device());
+    assert_eq!(state.remaining_ms, ANSWER_MS - 30_000);
+    assert_eq!(state.device_id, PHONE);
+    let decisions = f.decisions();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].request_item_id, theirs.as_bytes());
+    assert_eq!(decisions[0].verdict(), AgentVerdict::Approve);
+    assert_eq!(decisions[0].decided_ms, START + 30_000);
+    assert_eq!(decisions[0].device_id, f.this_device());
+    // Their record is theirs to change.
+    assert_eq!(f.record(theirs.as_bytes()).state(), AgentState::Pending);
+    // Decided once: not again.
+    assert!(!f.may_approve(theirs.as_bytes()).unwrap());
+    f.decide(theirs.as_bytes(), false, false).unwrap();
+    assert_eq!(f.decisions().len(), 1);
+
+    // Two minutes after it was made, by this device's clock, it is too late.
+    let old = f.received_by(&PHONE, f.time() - ANSWER_MS);
+    assert!(!f.may_approve(old.as_bytes()).unwrap());
+    f.decide(old.as_bytes(), false, false).unwrap();
+    // A record this device left from before its daemon started is not
+    // another device's to decide on.
+    let this_device = f.this_device();
+    let left = f.received_by(&this_device, f.time());
+    assert!(!f.may_approve(left.as_bytes()).unwrap());
+    f.decide(left.as_bytes(), true, true).unwrap();
+    assert_eq!(f.decisions().len(), 1);
+}
+
+#[test]
+fn decisions_that_sync_brings_are_followed() {
+    let mut f = Fixture::new();
+    // Approved on the phone.
+    let first = f.request(EXAMPLE, None).unwrap();
+    f.advance(10_000);
+    let approval = f.decision(&first.request_id, AgentVerdict::Approve, &PHONE);
+    let unrelated = f.example;
+    f.agents.synced(&mut f.vault, &[unrelated, approval]);
+    let state = f.status(&first.request_id).unwrap();
+    assert_eq!(state.state(), proto::AgentState::Approved);
+    assert_eq!(state.decided_by, PHONE);
+    assert_eq!(state.decided_ms, START + 10_000);
+    assert_eq!(state.remaining_ms, GRANT_MS);
+    assert_eq!(f.record(&first.request_id).state(), AgentState::Approved);
+    // Revoked on the phone.
+    let revocation = f.decision(&first.request_id, AgentVerdict::Revoke, &PHONE);
+    f.agents.synced(&mut f.vault, &[revocation]);
+    let state = f.status(&first.request_id).unwrap();
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+    // A decision on what ended changes nothing.
+    let again = f.decision(&first.request_id, AgentVerdict::Approve, &PHONE);
+    f.agents.synced(&mut f.vault, &[again]);
+    let state = f.status(&first.request_id).unwrap();
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+
+    // Denied on the phone: ended, and the next waits a minute.
+    let second = f.request(EXAMPLE, None).unwrap();
+    let denial = f.decision(&second.request_id, AgentVerdict::Deny, &PHONE);
+    f.agents.synced(&mut f.vault, &[denial]);
+    let state = f.status(&second.request_id).unwrap();
+    assert_eq!(state.state(), proto::AgentState::Denied);
+    assert_eq!(state.decided_by, PHONE);
+    assert_eq!(code(f.request(EXAMPLE, None).unwrap_err()), ErrorCode::Busy);
+
+    // Too late by this device's clock: not followed.
+    f.advance(COOL_DOWN_MS);
+    let third = f.request(EXAMPLE, None).unwrap();
+    f.advance(ANSWER_MS);
+    let late = f.decision(&third.request_id, AgentVerdict::Approve, &PHONE);
+    f.agents.synced(&mut f.vault, &[late]);
+    let state = f.status(&third.request_id).unwrap();
+    assert_eq!(state.state(), proto::AgentState::Expired);
+}
+
+#[test]
+fn the_audit_log_tells_every_device_newest_first() {
+    let mut f = Fixture::new();
+    let theirs = f.received_by(&PHONE, START - 60_000);
+    let mine = f.request(EXAMPLE, None).unwrap();
+    f.decide(theirs.as_bytes(), false, false).unwrap();
+    f.advance(1000);
+
+    let log = f.log(0);
+    let ids: Vec<_> = log.iter().map(|state| state.request_id.clone()).collect();
+    assert_eq!(ids, [mine.request_id.clone(), theirs.as_bytes().to_vec()]);
+    // This daemon's request, as it stands.
+    assert_eq!(log[0].state(), proto::AgentState::Pending);
+    assert_eq!(log[0].remaining_ms, ANSWER_MS - 1000);
+    assert_eq!(log[0].agent, "claude-code 2.1.0");
+    assert_eq!(
+        (log[0].title.as_str(), log[0].username.as_str()),
+        ("Example", "dave")
+    );
+    assert_eq!(log[0].device_id, f.this_device());
+    // The other device's, with the decision made here.
+    assert_eq!(log[1].state(), proto::AgentState::Pending);
+    assert_eq!(log[1].decided_by, f.this_device());
+    assert_eq!(log[1].decided_ms, START);
+    assert_eq!(log[1].device_id, PHONE);
+
+    assert_eq!(f.log(1).len(), 1);
 }

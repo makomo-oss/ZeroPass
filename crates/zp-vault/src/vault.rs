@@ -481,6 +481,13 @@ impl Vault {
         self.after_unlock::<Password>()
     }
 
+    /// Checks the master password and unlocks nothing: for the user to
+    /// confirm an action where there is no hardware key store to ask
+    /// (`docs/spec/broker.md` §6.2). Fails with [`VaultError::WrongPassword`].
+    pub fn verify_master_password(&self, master_password: &str) -> Result<(), VaultError> {
+        self.open_password_slot(master_password).map(drop)
+    }
+
     /// Whether this vault has domain `domain` at all. The TOTP and passkey
     /// domains exist only if the vault was created with a hardware key store.
     pub fn has_domain(&self, domain: DomainId) -> Result<bool, VaultError> {

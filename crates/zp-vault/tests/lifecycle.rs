@@ -429,6 +429,21 @@ fn quiet_use_of_the_keys_does_not_hold_off_the_auto_lock() {
     f.time.advance(Duration::from_secs(299));
     assert!(vault.is_unlocked(DomainId::Password));
 }
+
+#[test]
+fn the_master_password_can_be_checked_without_unlocking() {
+    let f = Fixture::new();
+    let mut vault = f.create();
+    vault.lock_all();
+    vault.verify_master_password(PASSWORD).unwrap();
+    assert!(matches!(
+        vault.verify_master_password("not the master password"),
+        Err(VaultError::WrongPassword)
+    ));
+    // Checked, nothing was unlocked.
+    assert!(!vault.is_unlocked(DomainId::Password));
+}
+
 #[test]
 fn auto_lock_is_configurable() {
     let f = Fixture::new();

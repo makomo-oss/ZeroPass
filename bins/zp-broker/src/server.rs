@@ -10,6 +10,7 @@ use std::thread;
 
 use serde_json::{Value, json};
 
+use crate::app::App;
 use crate::daemon::Daemon;
 use crate::log;
 use crate::rpc::{self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, Output};
@@ -39,6 +40,8 @@ pub(crate) struct Server<D: Daemon> {
     daemon: Arc<D>,
     output: Output,
     timing: Timing,
+    /// Started when nobody is there to answer (§6.2).
+    app: Arc<dyn App>,
     /// The name the client gave itself in `initialize`.
     agent: String,
     calls: InProgress,
@@ -60,11 +63,12 @@ fn agent_of(params: &Value) -> String {
 }
 
 impl<D: Daemon> Server<D> {
-    pub(crate) fn new(daemon: D, output: Output, timing: Timing) -> Self {
+    pub(crate) fn new(daemon: D, output: Output, timing: Timing, app: Arc<dyn App>) -> Self {
         Self {
             daemon: Arc::new(daemon),
             output,
             timing,
+            app,
             agent: String::new(),
             calls: Arc::default(),
         }
@@ -159,6 +163,7 @@ impl<D: Daemon> Server<D> {
         let daemon = Arc::clone(&self.daemon);
         let output = self.output.clone();
         let timing = self.timing;
+        let app = Arc::clone(&self.app);
         let agent = self.agent.clone();
         let calls = Arc::clone(&self.calls);
         let id = id.clone();
@@ -166,6 +171,7 @@ impl<D: Daemon> Server<D> {
             let tools = Tools {
                 daemon: daemon.as_ref(),
                 timing,
+                app: app.as_ref(),
                 agent: &agent,
             };
             let outcome = tools.run(&call, &cancelled);

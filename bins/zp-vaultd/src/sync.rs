@@ -3,6 +3,7 @@
 //! ciphertext, signatures and public keys; the one secret is this device's
 //! channel key, which is not a vault key.
 
+use zp_crypto::{DomainId, ItemId};
 use zp_ipc::proto::{self, ErrorCode, request, response};
 use zp_sync::{
     OpLog, decode_key_updates, decode_ops, decode_registry, encode_key_updates, encode_ops,
@@ -47,6 +48,26 @@ pub(crate) fn is_sync_request(request: &request::Body) -> bool {
     )
 }
 
+/// Stores the ops another device sent. Also gives the items of the password
+/// domain they write, each once: among them may be decisions on sign-in
+/// requests that this device received (`docs/spec/broker.md` §6.3).
+pub(crate) fn apply(
+    vault: &mut Vault,
+    request: &proto::SyncApply,
+) -> Result<(response::Body, Vec<ItemId>), proto::Error> {
+    let ops = decode_ops(&request.ops).map_err(rejected)?;
+    let mut written: Vec<ItemId> = ops
+        .iter()
+        .filter(|op| op.body.domain == DomainId::Password)
+        .map(|op| op.body.item_id)
+        .collect();
+    written.sort_unstable();
+    written.dedup();
+    let report = vault.apply(ops).map_err(vault_error)?;
+    let reply = merged(report.applied, report.duplicates, report.became_current)?;
+    Ok((reply, written))
+}
+
 /// Answers a sync request. `request` must be one ([`is_sync_request`]).
 pub(crate) fn handle(vault: &mut Vault, request: request::Body) -> Reply {
     use request::Body;
@@ -81,11 +102,7 @@ pub(crate) fn handle(vault: &mut Vault, request: request::Body) -> Reply {
                 .map_err(vault_error)?;
             data(encode_ops(&ops))
         }
-        Body::SyncApply(request) => {
-            let ops = decode_ops(&request.ops).map_err(rejected)?;
-            let report = vault.apply(ops).map_err(vault_error)?;
-            merged(report.applied, report.duplicates, report.became_current)
-        }
+        Body::SyncApply(request) => apply(vault, &request).map(|(reply, _)| reply),
         Body::SyncKeyUpdates(_) => {
             let updates = vault.key_updates().map_err(vault_error)?;
             data(encode_key_updates(&updates))

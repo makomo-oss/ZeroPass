@@ -191,11 +191,11 @@ pub enum ErrorCode {
 /// One request from a client to the daemon.
 #[derive(Clone, PartialEq, Message)]
 pub struct Request {
-    /// The request. Tags 52–63, 67–79 and 106–111 are reserved
+    /// The request. Tags 54, 56–63, 67–79 and 106–111 are reserved
     /// (`docs/spec/ipc.md` §4.3).
     #[prost(
         oneof = "request::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 112, 113, 114"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 112, 113, 114"
     )]
     pub body: Option<request::Body>,
 }
@@ -392,6 +392,16 @@ pub mod request {
         /// Agent broker: takes a sign-in request back.
         #[prost(message, tag = "51")]
         AgentCancel(super::AgentCancel),
+        /// The sign-in requests this device received that wait for the user
+        /// or are approved and unused.
+        #[prost(message, tag = "52")]
+        AgentPending(super::AgentPending),
+        /// Approves or denies a sign-in request.
+        #[prost(message, tag = "53")]
+        AgentDecide(super::AgentDecide),
+        /// The audit log of the sign-in requests.
+        #[prost(message, tag = "55")]
+        AgentLog(super::AgentLog),
     }
 }
 
@@ -1022,7 +1032,7 @@ pub struct Response {
     /// The response.
     #[prost(
         oneof = "response::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"
     )]
     pub body: Option<response::Body>,
 }
@@ -1141,6 +1151,9 @@ pub mod response {
         /// Answer to the requests about one sign-in request of an AI agent.
         #[prost(message, tag = "34")]
         AgentRequestState(super::AgentRequestState),
+        /// Answer to `AgentPending` and `AgentLog`.
+        #[prost(message, tag = "35")]
+        AgentRequestList(super::AgentRequestList),
     }
 }
 
@@ -1220,6 +1233,11 @@ pub struct StatusReply {
     /// The process identifier of the daemon, for diagnostics.
     #[prost(uint32, tag = "7")]
     pub pid: u32,
+    /// Whether a user interface asked for the waiting sign-in requests of AI
+    /// agents a moment ago (`docs/spec/broker.md` §6.2): someone is there to
+    /// approve them, or to unlock the vault.
+    #[prost(bool, tag = "8")]
+    pub agent_approver: bool,
 }
 
 /// The state of one key domain.
@@ -1644,6 +1662,50 @@ pub struct AgentRequestState {
     pub approver: bool,
 }
 
+/// UI: the sign-in requests this device received that wait for the user or
+/// are approved and unused (`docs/spec/broker.md` §6.2). Uses no key and
+/// does not count as the user's activity. Asking tells the daemon that a
+/// user interface is there to approve them.
+#[derive(Clone, Copy, PartialEq, Message)]
+pub struct AgentPending {}
+
+/// UI: approves or denies a sign-in request (`docs/spec/broker.md` §6). An
+/// approval comes after the user is verified: with the hardware key store
+/// where this device has a domain it unlocks, otherwise with the master
+/// password. A request another device received is answered with a decision
+/// that sync carries to that device (§6.3).
+#[derive(Clone, PartialEq, Message, Zeroize, ZeroizeOnDrop)]
+#[prost(skip_debug)]
+pub struct AgentDecide {
+    /// The request (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    /// Approve, or deny.
+    #[prost(bool, tag = "2")]
+    pub approve: bool,
+    /// The master password, to approve on a device without a domain that
+    /// the hardware key store unlocks; otherwise empty.
+    #[prost(string, tag = "3")]
+    pub master_password: String,
+}
+
+/// UI: the records of the sign-in requests of every device, the newest
+/// first (`docs/spec/broker.md` §8.3).
+#[derive(Clone, Copy, PartialEq, Message)]
+pub struct AgentLog {
+    /// At most this many; 0 for all.
+    #[prost(uint32, tag = "1")]
+    pub limit: u32,
+}
+
+/// Answer to [`AgentPending`] and [`AgentLog`]. No secrets.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentRequestList {
+    /// The requests, the newest first.
+    #[prost(message, repeated, tag = "1")]
+    pub requests: Vec<AgentRequestState>,
+}
+
 // ---------------------------------------------------------------------------
 // Extension bridge (`docs/spec/extension.md` §4)
 // ---------------------------------------------------------------------------
@@ -2027,6 +2089,7 @@ redacted_debug!(
     ExportVault,
     ImportExport,
     RecoveryKit,
+    AgentDecide,
 );
 
 #[cfg(test)]
@@ -2101,5 +2164,35 @@ mod tests {
         let bytes = reply.encode_to_vec();
         assert_eq!(Response::decode(bytes.as_slice()).unwrap(), reply);
         assert_eq!(ErrorCode::try_from(27), Ok(ErrorCode::RateLimited));
+
+        let decide = AgentDecide {
+            request_id: vec![1; 16],
+            approve: true,
+            master_password: "correct horse battery staple".into(),
+        };
+        // The master password is never printed.
+        assert_eq!(format!("{decide:?}"), "AgentDecide(<redacted>)");
+        for request in [
+            request::Body::AgentPending(AgentPending {}),
+            request::Body::AgentDecide(decide),
+            request::Body::AgentLog(AgentLog { limit: 20 }),
+        ] {
+            let request = Request {
+                body: Some(request),
+            };
+            let bytes = request.encode_to_vec();
+            assert_eq!(Request::decode(bytes.as_slice()).unwrap(), request);
+        }
+        let list = Response {
+            body: Some(response::Body::AgentRequestList(AgentRequestList {
+                requests: vec![AgentRequestState {
+                    request_id: vec![1; 16],
+                    state: AgentState::Pending as i32,
+                    ..AgentRequestState::default()
+                }],
+            })),
+        };
+        let bytes = list.encode_to_vec();
+        assert_eq!(Response::decode(bytes.as_slice()).unwrap(), list);
     }
 }

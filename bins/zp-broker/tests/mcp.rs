@@ -128,6 +128,7 @@ struct Broker {
 impl Broker {
     fn start(vault: &Path) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_zp-broker"))
+            .arg("--no-app")
             .env("ZEROPASS_VAULT", vault)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

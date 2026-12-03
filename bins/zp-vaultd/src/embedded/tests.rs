@@ -585,3 +585,76 @@ fn apps_are_matched_by_their_exact_package() {
         ErrorCode::BadRequest
     );
 }
+
+/// The phone answers a sign-in request that the computer received, which
+/// sync brought (`docs/spec/broker.md` §6.3): only after the fingerprint.
+#[test]
+fn the_phone_approves_a_request_of_another_device_with_biometrics() {
+    use zp_vault::model::{AgentRequest, AgentState};
+
+    let agent = Arc::new(FakeAgent::new(8));
+    let app = App::ready(Vec::new(), &agent);
+    app.create();
+    app.add_login("Example", "hunter2-hunter2").unwrap();
+    // What sync brings: the computer's record of the request.
+    let computer = [9u8; 16];
+    let mut vault = Vault::open_image(&app.disk(), Clock::system()).unwrap();
+    drop(app);
+    vault.unlock_password(PASSWORD).unwrap();
+    let mut record = AgentRequest::default();
+    record.agent = "claude-code 2.1.0".into();
+    record.origin = "https://example.com".into();
+    record.login_title = "Example".into();
+    record.login_username = "alice".into();
+    record.requested_ms = Clock::system().now_ms();
+    record.state = AgentState::Pending as i32;
+    record.device_id = computer.to_vec();
+    let request = vault.insert(record).unwrap().as_bytes().to_vec();
+    let app = App::ready(vault.image().unwrap(), &agent);
+    drop(vault);
+    app.unlock_password();
+
+    let log = |app: &App| match app
+        .call(request::Body::AgentLog(proto::AgentLog { limit: 0 }))
+        .unwrap()
+    {
+        response::Body::AgentRequestList(list) => list.requests,
+        other => panic!("not a list of requests: {other:?}"),
+    };
+    let shown = log(&app);
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].request_id, request);
+    assert_eq!(shown[0].device_id, computer);
+    assert!(shown[0].remaining_ms > 0);
+
+    let decide = || {
+        request::Body::AgentDecide(proto::AgentDecide {
+            request_id: request.clone(),
+            approve: true,
+            master_password: String::new(),
+        })
+    };
+    let prompts = || agent.prompts.load(Ordering::SeqCst);
+    let before = prompts();
+    // A dismissed prompt decides nothing.
+    agent.user_present.store(false, Ordering::SeqCst);
+    assert_eq!(code(app.call(decide())), ErrorCode::UserCancelled);
+    assert_eq!(prompts(), before + 1);
+    assert_eq!(log(&app)[0].decided_ms, 0);
+    agent.user_present.store(true, Ordering::SeqCst);
+    let response::Body::AgentRequestState(state) = app.call(decide()).unwrap() else {
+        panic!("not the state of a request");
+    };
+    assert_eq!(prompts(), before + 2);
+    let phone = app.status().device_id;
+    assert_eq!(state.decided_by, phone);
+    assert_eq!(log(&app)[0].decided_by, phone);
+    // The TOTP domain was locked by the check, and is locked after it.
+    let totp = app
+        .status()
+        .domains
+        .into_iter()
+        .find(|domain| domain.domain == proto::Domain::Totp as i32)
+        .unwrap();
+    assert!(totp.available && !totp.unlocked);
+}

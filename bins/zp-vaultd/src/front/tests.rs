@@ -1323,3 +1323,245 @@ fn locking_the_vault_revokes_the_requests_of_agents() {
     let state = fixture.agent_state(agent_status(&record));
     assert_eq!(state.state(), proto::AgentState::Revoked);
 }
+
+fn agent_decide(id: &[u8], approve: bool, master_password: &str) -> request::Body {
+    request::Body::AgentDecide(proto::AgentDecide {
+        request_id: id.to_vec(),
+        approve,
+        master_password: master_password.into(),
+    })
+}
+
+fn agent_list(reply: Reply) -> Vec<proto::AgentRequestState> {
+    match reply.unwrap() {
+        response::Body::AgentRequestList(list) => list.requests,
+        _ => panic!("not a list of requests"),
+    }
+}
+
+impl Fixture {
+    fn agent_pending(&self) -> Vec<proto::AgentRequestState> {
+        agent_list(self.call(request::Body::AgentPending(proto::AgentPending {})))
+    }
+
+    fn agent_log(&self) -> Vec<proto::AgentRequestState> {
+        agent_list(self.call(request::Body::AgentLog(proto::AgentLog { limit: 0 })))
+    }
+
+    fn decided(&self, request: request::Body) -> Result<proto::AgentRequestState, proto::Error> {
+        match self.call(request)? {
+            response::Body::AgentRequestState(state) => Ok(state),
+            _ => panic!("not the state of a request"),
+        }
+    }
+}
+
+#[test]
+fn approving_asks_for_windows_hello_every_time() {
+    use std::sync::atomic::Ordering;
+
+    use crate::port::testing::FakeAgent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::new(5));
+    let port: Arc<dyn crate::port::KeyAgentPort> = agent.clone();
+    let fixture = Fixture {
+        front: Front::local(
+            dir.path().join("test.zpvault"),
+            KeyStoreChoice::Platform,
+            Some(port),
+        ),
+        _dir: dir,
+    };
+    fixture.create();
+    fixture.add(login("Example", "hunter2-hunter2"));
+    let example = "https://example.com";
+    let prompts = || agent.prompts.load(Ordering::SeqCst);
+
+    // The broker learns whether someone is there to approve.
+    assert!(!fixture.status().agent_approver);
+    let first = fixture.agent_state(agent_request(example));
+    let shown = fixture.agent_pending();
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].request_id, first.request_id);
+    assert!(fixture.status().agent_approver);
+    assert!(
+        fixture
+            .agent_state(agent_status(&first.request_id))
+            .approver
+    );
+
+    // A dismissed prompt approves nothing.
+    let before = prompts();
+    agent.user_present.store(false, Ordering::SeqCst);
+    assert_eq!(
+        fixture.code(agent_decide(&first.request_id, true, "")),
+        ErrorCode::UserCancelled
+    );
+    assert_eq!(prompts(), before + 1);
+    let state = fixture.agent_state(agent_status(&first.request_id));
+    assert_eq!(state.state(), proto::AgentState::Pending);
+    // The check locked the TOTP domain first, and it stays locked.
+    assert!(!fixture.unlocked(D::Totp));
+    agent.user_present.store(true, Ordering::SeqCst);
+
+    // Locked before, the TOTP domain is locked again after.
+    let approved = fixture
+        .decided(agent_decide(&first.request_id, true, ""))
+        .unwrap();
+    assert_eq!(approved.state(), proto::AgentState::Approved);
+    assert_eq!(prompts(), before + 2);
+    assert!(!fixture.unlocked(D::Totp));
+    assert!(fixture.unlocked(D::Password));
+    let state = fixture.agent_state(agent_status(&first.request_id));
+    assert_eq!(state.state(), proto::AgentState::Approved);
+    // What is approved is not approved again, and nobody is asked.
+    fixture
+        .decided(agent_decide(&first.request_id, true, ""))
+        .unwrap();
+    assert_eq!(prompts(), before + 2);
+
+    // Open before, the TOTP domain stays open; the user is asked all the same.
+    fixture.unlock(D::Totp, "").unwrap();
+    assert_eq!(prompts(), before + 3);
+    let second = fixture.agent_state(agent_request(example));
+    let approved = fixture
+        .decided(agent_decide(&second.request_id, true, ""))
+        .unwrap();
+    assert_eq!(approved.state(), proto::AgentState::Approved);
+    assert_eq!(prompts(), before + 4);
+    assert!(fixture.unlocked(D::Totp));
+
+    // Denying asks nothing.
+    let third = fixture.agent_state(agent_request(example));
+    let denied = fixture
+        .decided(agent_decide(&third.request_id, false, ""))
+        .unwrap();
+    assert_eq!(denied.state(), proto::AgentState::Denied);
+    assert_eq!(prompts(), before + 4);
+
+    // Neither the broker nor the extension's bridge nor the sync daemon may
+    // decide, or see what waits.
+    for role in [Role::Broker, Role::Bridge, Role::Sync] {
+        for request in [
+            agent_decide(&third.request_id, true, ""),
+            request::Body::AgentPending(proto::AgentPending {}),
+            request::Body::AgentLog(proto::AgentLog { limit: 0 }),
+        ] {
+            let error = fixture.call_as(role, request).err().unwrap();
+            assert_eq!(error.code, ErrorCode::Denied as i32, "{role:?}");
+        }
+    }
+}
+
+#[test]
+fn without_a_hardware_key_store_approving_takes_the_master_password() {
+    let fixture = fixture(KeyStoreChoice::None);
+    fixture.create();
+    fixture.add(login("Example", "hunter2-hunter2"));
+    let state = fixture.agent_state(agent_request("https://example.com"));
+    for wrong in ["", "not the master password"] {
+        assert_eq!(
+            fixture.code(agent_decide(&state.request_id, true, wrong)),
+            ErrorCode::WrongPassword
+        );
+    }
+    let still = fixture.agent_state(agent_status(&state.request_id));
+    assert_eq!(still.state(), proto::AgentState::Pending);
+    let approved = fixture
+        .decided(agent_decide(&state.request_id, true, PASSWORD))
+        .unwrap();
+    assert_eq!(approved.state(), proto::AgentState::Approved);
+    // The audit log tells it.
+    let log = fixture.agent_log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].state(), proto::AgentState::Approved);
+    assert_eq!(log[0].decided_by, fixture.status().device_id);
+}
+
+/// The phone approves a request that the computer received: the decision
+/// goes through sync, and the computer follows it (`docs/spec/broker.md`
+/// §6.3).
+#[test]
+fn a_decision_made_on_another_device_comes_with_sync() {
+    use zp_crypto::KdfParams;
+    use zp_sync::{encode_ops, sync_in_memory};
+    use zp_vault::{CreateOptions, JoinIdentity, KdfChoice, Store, Vault};
+
+    let computer = fixture(KeyStoreChoice::None);
+    let computer_path = computer._dir.path().join("test.zpvault");
+    computer.create();
+    computer.add(login("Example", "hunter2-hunter2"));
+    // The phone joins the vault.
+    let phone_dir = tempfile::tempdir().unwrap();
+    let phone_path = phone_dir.path().join("phone.zpvault");
+    {
+        let mut vault = Vault::open(&computer_path).unwrap();
+        vault.unlock_password(PASSWORD).unwrap();
+        let identity = JoinIdentity::generate().unwrap();
+        let grant = vault
+            .grant(
+                identity.device_id(),
+                identity.sign_pk(),
+                *identity.channel_key().public_bytes(),
+                "phone",
+            )
+            .unwrap();
+        let options = CreateOptions {
+            kdf: KdfChoice::Fixed(KdfParams::MINIMUM),
+            clock: None,
+            device_name: Some("phone".into()),
+        };
+        Vault::join(&phone_path, identity, grant, PASSWORD, None, options).unwrap();
+    }
+    let phone = Fixture {
+        front: Front::local(phone_path.clone(), KeyStoreChoice::None, None),
+        _dir: phone_dir,
+    };
+
+    // The computer receives a request; sync brings its record to the phone.
+    let request = computer.agent_state(agent_request("https://example.com"));
+    sync_in_memory(
+        &mut Store::open(&computer_path).unwrap(),
+        &mut Store::open(&phone_path).unwrap(),
+    )
+    .unwrap();
+    phone.unlock(D::Password, PASSWORD).unwrap();
+    let log = phone.agent_log();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0].request_id, request.request_id);
+    assert_eq!(log[0].state(), proto::AgentState::Pending);
+    assert_eq!(log[0].device_id, computer.status().device_id);
+    assert!(log[0].remaining_ms > 0);
+    // Only the device that received a request shows it as waiting there.
+    assert!(phone.agent_pending().is_empty());
+
+    // The phone approves, with its master password: it has no key store.
+    assert_eq!(
+        phone.code(agent_decide(&request.request_id, true, "wrong")),
+        ErrorCode::WrongPassword
+    );
+    let decided = phone
+        .decided(agent_decide(&request.request_id, true, PASSWORD))
+        .unwrap();
+    let phone_device = phone.status().device_id;
+    assert_eq!(decided.state(), proto::AgentState::Pending);
+    assert_eq!(decided.decided_by, phone_device);
+
+    // The computer follows as soon as the phone's ops come in.
+    let still = computer.agent_state(agent_status(&request.request_id));
+    assert_eq!(still.state(), proto::AgentState::Pending);
+    let store = Store::open(&phone_path).unwrap();
+    let ops = store.ops_after(store.device_id(), 0, 1000).unwrap();
+    computer
+        .call_as(
+            Role::Sync,
+            request::Body::SyncApply(proto::SyncApply {
+                ops: encode_ops(&ops),
+            }),
+        )
+        .unwrap();
+    let state = computer.agent_state(agent_status(&request.request_id));
+    assert_eq!(state.state(), proto::AgentState::Approved);
+    assert_eq!(state.decided_by, phone_device);
+}

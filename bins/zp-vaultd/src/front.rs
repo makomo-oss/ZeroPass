@@ -481,6 +481,44 @@ impl Front {
         .map(drop)
     }
 
+    /// Verifies the user before an approval (`docs/spec/broker.md` §6.2):
+    /// through a domain the hardware key store unlocks, locked and unlocked
+    /// again (Windows Hello), and locked afterwards if it was locked before;
+    /// on a device without such a domain, with the master password.
+    fn verify_for_approval(
+        &self,
+        backs: &mut Backs,
+        master_password: &str,
+    ) -> Result<(), proto::Error> {
+        for domain in WORKED {
+            if !self.engine.has_domain(domain)? {
+                continue;
+            }
+            let was_unlocked = backs
+                .worker(domain)
+                .is_some_and(|worker| worker.unlocked(domain));
+            let verified = self.verify_user(backs, domain);
+            if !was_unlocked
+                && let Some(worker) = backs.worker(domain)
+                && worker.unlocked(domain)
+            {
+                worker.call(request::Body::Lock(proto::Lock { domain: None }));
+            }
+            return verified;
+        }
+        self.engine.verify_master_password(master_password)
+    }
+
+    /// Approves or denies a sign-in request of an AI agent. The user is
+    /// asked to verify only for an approval of a request that still waits.
+    fn agent_decide(&self, backs: &mut Backs, decide: &proto::AgentDecide) -> Reply {
+        let verified = decide.approve && self.engine.agent_may_approve(&decide.request_id)?;
+        if verified {
+            self.verify_for_approval(backs, &decide.master_password)?;
+        }
+        self.engine.agent_decide(decide, verified)
+    }
+
     /// Makes a passkey for the page (`docs/spec/passkey.md` §9): checked
     /// here first, so that the user is not asked for a request that cannot
     /// succeed, then made in the passkey worker after the user is verified.
@@ -581,6 +619,7 @@ impl Front {
             Body::BridgeTotp(totp) => self.bridge_totp(backs, &totp),
             Body::PasskeyCreate(create) => self.passkey_create(backs, create),
             Body::PasskeyGet(get) => self.passkey_get(backs, get),
+            Body::AgentDecide(decide) => self.agent_decide(backs, &decide),
             Body::SetUpDomain(set_up) => self.set_up_domain(backs, set_up),
             Body::CreateRecoveryKit(kit) => {
                 if self.engine.has_recovery_kit()? && !kit.replace {

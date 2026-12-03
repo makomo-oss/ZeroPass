@@ -57,3 +57,19 @@ pub(crate) fn state(state: AgentState, remaining_ms: u64) -> response::Body {
 pub(crate) fn remote(code: proto::ErrorCode) -> Failure {
     Failure::Remote(proto::Error::new(code, "what the daemon says"))
 }
+
+/// A stand-in for the desktop application: counts how often it was started.
+#[derive(Default)]
+pub(crate) struct Started(pub(crate) std::sync::atomic::AtomicUsize);
+
+impl Started {
+    pub(crate) fn count(&self) -> usize {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl crate::app::App for Started {
+    fn start(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
