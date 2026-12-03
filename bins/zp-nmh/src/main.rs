@@ -174,6 +174,31 @@ fn answer(daemon: &mut Daemon, request: Request) -> Result<Answer, Failure> {
                             r#match: if login.exact { "exact" } else { "site" },
                         })
                         .collect(),
+                    agent: found.agent,
+                }),
+                _ => Err(unexpected()),
+            }
+        }
+        Request::AgentFill {
+            origin,
+            top,
+            password,
+        } => {
+            let fill = proto::BridgeAgentFill {
+                origin,
+                top_origin: top,
+                password,
+            };
+            match daemon.call(request::Body::BridgeAgentFill(fill))? {
+                response::Body::BridgeCredential(credential) => Ok(Answer::AgentFill {
+                    filled: true,
+                    username: Zeroizing::new(credential.username.clone()),
+                    password: Zeroizing::new(credential.password.clone()),
+                }),
+                response::Body::Done(_) => Ok(Answer::AgentFill {
+                    filled: false,
+                    username: Zeroizing::default(),
+                    password: Zeroizing::default(),
                 }),
                 _ => Err(unexpected()),
             }
