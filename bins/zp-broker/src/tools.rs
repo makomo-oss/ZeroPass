@@ -107,7 +107,7 @@ pub(crate) fn definitions() -> Value {
         {
             "name": "request_login",
             "title": "Request a sign-in",
-            "description": "Ask the user to let you sign in to a website with one of their logins. The user answers on their own device. Once approved, open or reload the site's sign-in page in the browser with the ZeroPass extension: ZeroPass fills in the user name and password, and you submit the form. You never receive the password. Waits up to 45 seconds for the user's answer.",
+            "description": "Ask the user to let you sign in to a website with one of their logins. The user answers on their own device. Once approved, open or reload the site's sign-in page in the browser with the ZeroPass extension: ZeroPass fills in the user name and puts a stand-in (dots) into the password field; submit the form as it is, and ZeroPass puts the password in as the form is sent. You never receive the password. Waits up to 45 seconds for the user's answer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -378,9 +378,9 @@ fn next_step(state: AgentState, site: &str, seconds: u64) -> String {
     match state {
         AgentState::Pending => "The user has not answered yet. Call login_status with this request_id to wait for the answer.".to_owned(),
         AgentState::Approved => format!(
-            "Open or reload the sign-in page of {site} in the browser with the ZeroPass extension. ZeroPass fills in the user name and password; then submit the form. This works once, within {seconds} seconds. ZeroPass does not fill in one-time codes: ask the user for those."
+            "Open or reload the sign-in page of {site} in the browser with the ZeroPass extension. ZeroPass fills in the user name and puts a stand-in (dots) into the password field; submit the form as it is, and ZeroPass puts the password in as the form is sent. This works once, within {seconds} seconds. ZeroPass does not fill in one-time codes: ask the user for those."
         ),
-        AgentState::Used => "ZeroPass filled in the password. Submit the sign-in form if it is not submitted yet.".to_owned(),
+        AgentState::Used => "ZeroPass filled in the sign-in form. Submit it as it is, with the stand-in (dots) in the password field, if it is not submitted yet.".to_owned(),
         AgentState::Denied => "The user denied this request. Do not ask again; check with the user.".to_owned(),
         AgentState::Expired => "The request ran out of time. Tell the user before asking again.".to_owned(),
         AgentState::Cancelled => "The request was cancelled.".to_owned(),
