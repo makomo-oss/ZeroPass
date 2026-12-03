@@ -42,6 +42,7 @@ $Programs = [ordered]@{
     'zp-keyagent'  = 'zp-keyagent'
     'zp-autostart' = 'zp-autostart'
     'zp-nmh'       = 'zp-nmh'
+    'zp-broker'    = 'zp-broker'
     'zeropass'     = 'zeropass-desktop'
 }
 

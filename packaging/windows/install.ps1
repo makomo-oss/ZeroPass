@@ -60,7 +60,7 @@ trap {
     exit 1
 }
 
-$Programs = @('zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe')
+$Programs = @('zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe', 'zp-broker.exe')
 $Documents = @('uninstall.ps1', 'LICENSE', 'README.txt', 'VERSION')
 $RunKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
 $UninstallKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZeroPass'

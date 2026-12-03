@@ -14,6 +14,7 @@ use zp_ipc::proto::{self, ErrorCode, request, response};
 use zp_vault::model::Content;
 use zp_vault::{Clock, CreateOptions, KdfChoice, Place, Vault, VaultError};
 
+use crate::broker::Agents;
 use crate::convert::{self, NewItem, bad_request, domain_name, locked, vault_error};
 use crate::port::{self, KeyAgentPort};
 
@@ -147,6 +148,10 @@ pub(crate) struct State {
     pub(crate) vault: Option<Vault>,
     /// The pairing offer that waits for the other device, if any.
     pub(crate) offer: Option<crate::pairing::PendingOffer>,
+    /// The sign-in requests of AI agents and their grants
+    /// (`docs/spec/broker.md`). Only in the process that holds the password
+    /// domain do they ever hold anything.
+    pub(crate) agents: Agents,
 }
 
 /// One process's hold on the vault: the vault file and the keys of the domains
@@ -233,7 +238,10 @@ impl Service {
         } else {
             Some(Vault::open_image(image, Clock::system()).map_err(vault_error)?)
         };
-        *self.state() = State { vault, offer: None };
+        *self.state() = State {
+            vault,
+            ..State::default()
+        };
         Ok(())
     }
 
@@ -354,14 +362,22 @@ impl Service {
     pub(crate) fn tick(&self) {
         let mut state = self.state();
         Self::expire_offer(&mut state);
-        if let Some(vault) = state.vault.as_mut() {
+        let State { vault, agents, .. } = &mut *state;
+        if let Some(vault) = vault.as_mut() {
+            // Ends the requests of AI agents that ran out of time, and every
+            // one of them if the password domain locked itself.
+            agents.tick(vault);
             vault.enforce_auto_lock();
         }
     }
 
     /// Wipes every key.
     pub(crate) fn lock_all(&self) {
-        if let Some(vault) = self.state().vault.as_mut() {
+        let mut state = self.state();
+        let State { vault, agents, .. } = &mut *state;
+        if let Some(vault) = vault.as_mut() {
+            // The records of the grants it ends are written while they can be.
+            agents.lock(vault);
             vault.lock_all();
         }
     }
@@ -462,6 +478,23 @@ impl Service {
                 };
                 Ok(Ok(Box::new(store)))
             }
+        }
+    }
+
+    /// The open vault, as [`Self::vault`] gives it, and the requests of AI
+    /// agents beside it.
+    pub(crate) fn vault_and_agents<'s>(
+        &self,
+        state: &'s mut State,
+    ) -> Result<(&'s mut Vault, &'s mut Agents), proto::Error> {
+        self.vault(state)?;
+        match state {
+            State {
+                vault: Some(vault),
+                agents,
+                ..
+            } => Ok((vault, agents)),
+            State { vault: None, .. } => Err(vault_error(VaultError::NotFound)),
         }
     }
 
@@ -623,11 +656,14 @@ impl Service {
     fn unlock(&self, state: &mut State, request: &proto::Unlock) -> Reply {
         let domain = convert::domain_from_proto(request.domain)?;
         self.holds(domain)?;
-        let vault = self.vault(state)?;
+        let (vault, agents) = self.vault_and_agents(state)?;
         if domain == DomainId::Password {
             vault
                 .unlock_password(&request.master_password)
                 .map_err(vault_error)?;
+            // Writes what happened to the requests of AI agents while the
+            // domain was locked.
+            agents.unlocked(vault);
             return done();
         }
         if !vault.has_domain(domain).map_err(vault_error)? {
@@ -668,11 +704,13 @@ impl Service {
             DomainId::Passkey => list::<Passkey>(vault, &request.query),
         }
         .map_err(vault_error)?;
+        // The audit log of the agent broker is not among the user's items.
+        items.retain(|(_, content)| !content.is_record());
         items.sort_by(|a, b| a.1.title().cmp(b.1.title()).then(a.0.cmp(&b.0)));
         Ok(response::Body::Items(proto::Items {
             items: items
                 .iter()
-                .map(|(id, content)| convert::summary(*id, content))
+                .filter_map(|(id, content)| convert::summary(*id, content))
                 .collect(),
             unreadable: u32::try_from(unreadable).unwrap_or(u32::MAX),
         }))
@@ -695,7 +733,7 @@ impl Service {
             DomainId::Passkey => vault.get_content::<Passkey>(id),
         }
         .map_err(vault_error)?;
-        Ok(response::Body::Item(convert::item(id, &content)))
+        Ok(response::Body::Item(convert::item(id, &content)?))
     }
 
     fn add_item(&self, state: &mut State, request: proto::AddItem) -> Reply {
@@ -719,6 +757,7 @@ impl Service {
         let id = convert::item_id(&request.item_id)?;
         let item = convert::new_item(request.item)?;
         let vault = self.vault(state)?;
+        Self::not_a_record(vault, id)?;
         match item {
             NewItem::Login(login) => vault.update(id, login),
             NewItem::Note(note) => vault.update(id, note),
@@ -731,6 +770,7 @@ impl Service {
     fn delete_item(&self, state: &mut State, request: &proto::DeleteItem) -> Reply {
         let id = convert::item_id(&request.item_id)?;
         let vault = self.vault(state)?;
+        Self::not_a_record(vault, id)?;
         match Self::domain_of(vault, id)? {
             DomainId::Password => vault.delete::<Password>(id),
             DomainId::Totp => vault.delete::<Totp>(id),
@@ -738,6 +778,20 @@ impl Service {
         }
         .map_err(vault_error)?;
         done()
+    }
+
+    /// Fails with `ITEM_NOT_FOUND` if `id` is a record of the audit log:
+    /// those are not the user's items, and only the daemon writes them.
+    fn not_a_record(vault: &mut Vault, id: ItemId) -> Result<(), proto::Error> {
+        if Self::domain_of(vault, id)? == DomainId::Password
+            && vault
+                .get_content::<Password>(id)
+                .map_err(vault_error)?
+                .is_record()
+        {
+            return Err(vault_error(VaultError::ItemNotFound));
+        }
+        Ok(())
     }
 
     fn totp_code(&self, state: &mut State, request: &proto::TotpCode) -> Reply {
@@ -891,9 +945,13 @@ impl Service {
             Body::RecoverVault(request) => self.recover_vault(state, &request),
             Body::Unlock(request) => self.unlock(state, &request),
             Body::Lock(request) => {
-                let vault = self.vault(state)?;
-                match request.domain {
-                    Some(domain) => vault.lock(convert::domain_from_proto(domain)?),
+                let domain = request.domain.map(convert::domain_from_proto).transpose()?;
+                let (vault, agents) = self.vault_and_agents(state)?;
+                if domain.is_none_or(|domain| domain == DomainId::Password) {
+                    agents.lock(vault);
+                }
+                match domain {
+                    Some(domain) => vault.lock(domain),
                     None => vault.lock_all(),
                 }
                 done()
@@ -905,11 +963,12 @@ impl Service {
             Body::DeleteItem(request) => self.delete_item(state, &request),
             Body::TotpCode(request) => self.totp_code(state, &request),
             Body::ChangeMasterPassword(request) => {
-                let vault = self.vault(state)?;
+                let (vault, agents) = self.vault_and_agents(state)?;
                 vault
                     .change_master_password(&request.current, &request.new, KdfChoice::default())
                     .map_err(vault_error)?;
                 // What the old password unlocked does not stay open under the new one.
+                agents.lock(vault);
                 vault.lock(DomainId::Password);
                 done()
             }
@@ -920,12 +979,30 @@ impl Service {
             Body::RevokeDevice(request) => self.revoke_device(state, &request),
             Body::SetUpDomain(request) => self.set_up_domain(state, &request),
             Body::Shutdown(_) => {
-                if let Some(vault) = state.vault.as_mut() {
+                let State { vault, agents, .. } = state;
+                if let Some(vault) = vault.as_mut() {
+                    agents.lock(vault);
                     vault.lock_all();
                 }
                 done()
             }
             Body::PairOffer(request) => self.pair_offer(state, &request),
+            Body::AgentLogins(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.logins(vault, &request)
+            }
+            Body::AgentRequestLogin(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.request(vault, &request)
+            }
+            Body::AgentRequestStatus(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.status(vault, &request.request_id)
+            }
+            Body::AgentCancel(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.cancel(vault, &request.request_id)
+            }
             Body::BridgeFind(request) => crate::bridge::find(self.vault(state)?, &request),
             Body::BridgeFill(request) => crate::bridge::fill(self.vault(state)?, &request),
             Body::BridgeCompare(request) => crate::bridge::compare(self.vault(state)?, &request),

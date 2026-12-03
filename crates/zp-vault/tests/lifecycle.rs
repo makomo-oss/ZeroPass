@@ -402,6 +402,34 @@ fn idle_domains_lock_themselves() {
 }
 
 #[test]
+fn quiet_use_of_the_keys_does_not_hold_off_the_auto_lock() {
+    let f = Fixture::new();
+    let mut vault = f.create();
+    let login_id = vault.insert(login()).unwrap();
+
+    // What an AI agent's requests do, every minute: the password domain
+    // still locks five minutes after the user's last use.
+    for _ in 0..4 {
+        f.time.advance(Duration::from_secs(60));
+        let read = vault.quietly(|vault| vault.get::<Login>(login_id)).unwrap();
+        assert_eq!(read, login());
+    }
+    f.time.advance(Duration::from_secs(59));
+    vault
+        .quietly(|vault| vault.insert(SecureNote::new("written quietly", "")))
+        .unwrap();
+    assert!(vault.is_unlocked(DomainId::Password));
+    f.time.advance(Duration::from_secs(1));
+    assert!(!vault.is_unlocked(DomainId::Password));
+
+    // The user's own use still counts.
+    vault.unlock_password(PASSWORD).unwrap();
+    f.time.advance(Duration::from_secs(299));
+    assert_eq!(vault.get::<Login>(login_id).unwrap(), login());
+    f.time.advance(Duration::from_secs(299));
+    assert!(vault.is_unlocked(DomainId::Password));
+}
+#[test]
 fn auto_lock_is_configurable() {
     let f = Fixture::new();
     let mut vault = f.create();

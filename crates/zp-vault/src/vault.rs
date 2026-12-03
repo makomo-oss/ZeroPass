@@ -150,6 +150,23 @@ impl Keys {
         self.0[Self::index(domain)].is_some()
     }
 
+    /// When the keys of each domain were last used, for the unlocked ones.
+    fn last_used(&self) -> [Option<u64>; 3] {
+        self.0
+            .each_ref()
+            .map(|slot| slot.as_ref().map(|unlocked| unlocked.last_used_ms))
+    }
+
+    /// Puts back times of last use that [`Self::last_used`] gave, for the
+    /// domains that were unlocked then and still are.
+    fn restore_last_used(&mut self, times: [Option<u64>; 3]) {
+        for (slot, time) in self.0.iter_mut().zip(times) {
+            if let (Some(unlocked), Some(time)) = (slot.as_mut(), time) {
+                unlocked.last_used_ms = time;
+            }
+        }
+    }
+
     /// Locks every domain that has been idle for at least its timeout.
     pub(crate) fn expire(&mut self, now_ms: u64, auto_lock: &AutoLock) {
         for domain in DomainId::ALL {
@@ -526,6 +543,17 @@ impl Vault {
     /// do not linger in memory while nothing happens.
     pub fn enforce_auto_lock(&mut self) {
         self.keys.expire(self.store.now_ms(), &self.auto_lock);
+    }
+
+    /// Runs `f` without counting its use of the keys as activity: the idle
+    /// timeouts run on as if nothing had happened. For what the daemon does
+    /// on behalf of an AI agent, which must not keep the vault unlocked
+    /// (`docs/spec/broker.md` §5.4).
+    pub fn quietly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let used = self.keys.last_used();
+        let result = f(self);
+        self.keys.restore_last_used(used);
+        result
     }
 
     /// Replaces the master password.

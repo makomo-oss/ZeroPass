@@ -79,6 +79,29 @@ impl Origin {
         Self::of(&url, https).ok_or(OriginError::Malformed)
     }
 
+    /// The origin of a URL, as an AI agent names the page it wants to sign in
+    /// to (`docs/spec/broker.md` §3.2): what follows the host and port is left
+    /// out, and a URL without a scheme is taken as `https`. A URL with a user
+    /// name or password in it is refused.
+    pub fn of_url(text: &str) -> Result<Self, OriginError> {
+        let text = text.trim();
+        let with_scheme = if text.contains("://") {
+            text.to_owned()
+        } else {
+            format!("https://{text}")
+        };
+        let url = Url::parse(&with_scheme).map_err(|_| OriginError::Malformed)?;
+        let https = match url.scheme() {
+            "https" => true,
+            "http" => false,
+            _ => return Err(OriginError::Scheme),
+        };
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(OriginError::Malformed);
+        }
+        Self::of(&url, https).ok_or(OriginError::Malformed)
+    }
+
     fn of(url: &Url, https: bool) -> Option<Self> {
         let host = match url.host()? {
             Host::Domain(domain) => domain.trim_end_matches('.').to_ascii_lowercase(),
@@ -520,5 +543,34 @@ mod tests {
         assert_eq!(local.relying_party_id("example.com"), None);
         assert!(page("https://example.com").is_https());
         assert!(!local.is_https());
+    }
+
+    #[test]
+    fn the_origin_of_a_url_leaves_out_the_rest() {
+        let origin = |url: &str| Origin::of_url(url).map(|origin| origin.to_string());
+        assert_eq!(
+            origin("https://GitHub.com/login?return_to=%2F#top").unwrap(),
+            "https://github.com"
+        );
+        assert_eq!(
+            origin(" http://localhost:8080/sign-in ").unwrap(),
+            "http://localhost:8080"
+        );
+        assert_eq!(origin("github.com/login").unwrap(), "https://github.com");
+        assert_eq!(
+            origin("https://bücher.example/").unwrap(),
+            "https://xn--bcher-kva.example"
+        );
+        assert_eq!(
+            origin("https://alice:secret@github.com/"),
+            Err(OriginError::Malformed)
+        );
+        assert_eq!(origin("ftp://example.com/"), Err(OriginError::Scheme));
+        assert_eq!(
+            origin("androidapp://com.example.app"),
+            Err(OriginError::Scheme)
+        );
+        assert!(origin("javascript:alert(1)").is_err());
+        assert!(origin("").is_err());
     }
 }

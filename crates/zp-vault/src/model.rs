@@ -12,6 +12,12 @@
 //! | [`Login`], [`SecureNote`] | [`Password`] |
 //! | [`TotpEntry`] | [`Totp`] |
 //! | [`PasskeyCredential`] | [`Passkey`] |
+//! | [`AgentRequest`], [`AgentDecision`] | [`Password`] |
+//!
+//! The last two are not the user's items but records: the audit log of the
+//! sign-in requests of AI agents (`docs/spec/broker.md` §8, ADR-0014). They
+//! never appear where items are listed, searched or exported
+//! ([`Content::is_record`]).
 //!
 //! All item types wipe their contents on drop and print nothing in `Debug`.
 
@@ -38,13 +44,20 @@ pub enum ItemKind {
     Totp,
     /// A WebAuthn passkey credential.
     Passkey,
+    /// The record of a sign-in request of an AI agent.
+    AgentRequest,
+    /// The record of a decision on such a request, made on another device.
+    AgentDecision,
 }
 
 impl ItemKind {
     /// The key domain items of this kind are stored in.
     pub const fn domain(self) -> DomainId {
         match self {
-            ItemKind::Login | ItemKind::SecureNote => DomainId::Password,
+            ItemKind::Login
+            | ItemKind::SecureNote
+            | ItemKind::AgentRequest
+            | ItemKind::AgentDecision => DomainId::Password,
             ItemKind::Totp => DomainId::Totp,
             ItemKind::Passkey => DomainId::Passkey,
         }
@@ -220,6 +233,128 @@ pub struct PasskeyCredential {
     pub cose_algorithm: i32,
 }
 
+/// Where a sign-in request of an AI agent stands (`docs/spec/broker.md` §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentState {
+    /// Not set.
+    Unspecified = 0,
+    /// Waiting for the user.
+    Pending = 1,
+    /// Approved; the password has not been filled yet.
+    Approved = 2,
+    /// The password was filled into the page.
+    Used = 3,
+    /// The user denied it.
+    Denied = 4,
+    /// Nobody answered in time, or the approval was not used in time.
+    Expired = 5,
+    /// The agent took it back.
+    Cancelled = 6,
+    /// The user took it back, or locked the vault.
+    Revoked = 7,
+}
+
+impl AgentState {
+    /// Whether nothing more can become of the request.
+    pub const fn is_final(self) -> bool {
+        !matches!(
+            self,
+            AgentState::Pending | AgentState::Approved | AgentState::Unspecified
+        )
+    }
+
+    /// The word for it in messages and in what the agent is told.
+    pub const fn name(self) -> &'static str {
+        match self {
+            AgentState::Unspecified => "unspecified",
+            AgentState::Pending => "pending",
+            AgentState::Approved => "approved",
+            AgentState::Used => "used",
+            AgentState::Denied => "denied",
+            AgentState::Expired => "expired",
+            AgentState::Cancelled => "cancelled",
+            AgentState::Revoked => "revoked",
+        }
+    }
+}
+
+/// The record of a sign-in request of an AI agent, in the audit log
+/// (`docs/spec/broker.md` §8.1). Only the daemon of the device that received
+/// the request writes it. It holds no secret, and it grants nothing: the
+/// grant itself lives in that daemon's memory only (ADR-0014).
+#[derive(Clone, PartialEq, Message, Zeroize, ZeroizeOnDrop)]
+#[prost(skip_debug)]
+pub struct AgentRequest {
+    /// The name the agent's MCP client gives itself (not checked).
+    #[prost(string, tag = "1")]
+    pub agent: String,
+    /// The origin the agent asked to sign in to.
+    #[prost(string, tag = "2")]
+    pub origin: String,
+    /// The [`Login`] asked for (16 bytes).
+    #[prost(bytes = "vec", tag = "3")]
+    pub login_item_id: Vec<u8>,
+    /// The login's title when it was asked for.
+    #[prost(string, tag = "4")]
+    pub login_title: String,
+    /// The login's user name when it was asked for.
+    #[prost(string, tag = "5")]
+    pub login_username: String,
+    /// When it was asked for, in milliseconds since the Unix epoch.
+    #[prost(uint64, tag = "6")]
+    pub requested_ms: u64,
+    /// See [`AgentState`].
+    #[prost(enumeration = "AgentState", tag = "7")]
+    pub state: i32,
+    /// When it was approved or denied, or 0.
+    #[prost(uint64, tag = "8")]
+    pub decided_ms: u64,
+    /// The device that approved or denied it (16 bytes), or empty.
+    #[prost(bytes = "vec", tag = "9")]
+    pub decided_by: Vec<u8>,
+    /// When it ended, or 0.
+    #[prost(uint64, tag = "10")]
+    pub ended_ms: u64,
+    /// The device whose daemon received it (16 bytes).
+    #[prost(bytes = "vec", tag = "11")]
+    pub device_id: Vec<u8>,
+}
+
+/// What another device decided about a sign-in request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, prost::Enumeration)]
+#[repr(i32)]
+pub enum AgentVerdict {
+    /// Not set.
+    Unspecified = 0,
+    /// Approve the waiting request.
+    Approve = 1,
+    /// Deny the waiting request.
+    Deny = 2,
+    /// End the request, waiting or approved.
+    Revoke = 3,
+}
+
+/// The record of a decision on a sign-in request, made on a device other
+/// than the one that received it (`docs/spec/broker.md` §8.2). That device
+/// follows it if the request still waits there.
+#[derive(Clone, PartialEq, Message, Zeroize, ZeroizeOnDrop)]
+#[prost(skip_debug)]
+pub struct AgentDecision {
+    /// The [`AgentRequest`] decided on (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_item_id: Vec<u8>,
+    /// See [`AgentVerdict`].
+    #[prost(enumeration = "AgentVerdict", tag = "2")]
+    pub verdict: i32,
+    /// When it was decided, in milliseconds since the Unix epoch.
+    #[prost(uint64, tag = "3")]
+    pub decided_ms: u64,
+    /// The device that decided (16 bytes).
+    #[prost(bytes = "vec", tag = "4")]
+    pub device_id: Vec<u8>,
+}
+
 /// The content of an item: exactly one of the item kinds.
 #[derive(Clone, PartialEq, prost::Oneof)]
 #[prost(skip_debug)]
@@ -236,6 +371,12 @@ pub enum Content {
     /// A passkey credential.
     #[prost(message, tag = "4")]
     Passkey(PasskeyCredential),
+    /// The record of a sign-in request of an AI agent.
+    #[prost(message, tag = "5")]
+    AgentRequest(AgentRequest),
+    /// The record of a decision on such a request.
+    #[prost(message, tag = "6")]
+    AgentDecision(AgentDecision),
 }
 
 impl Content {
@@ -246,7 +387,16 @@ impl Content {
             Content::SecureNote(_) => ItemKind::SecureNote,
             Content::Totp(_) => ItemKind::Totp,
             Content::Passkey(_) => ItemKind::Passkey,
+            Content::AgentRequest(_) => ItemKind::AgentRequest,
+            Content::AgentDecision(_) => ItemKind::AgentDecision,
         }
+    }
+
+    /// Whether this is a record of the audit log rather than an item of the
+    /// user's: such content is never listed, searched or exported with the
+    /// items.
+    pub const fn is_record(&self) -> bool {
+        matches!(self, Content::AgentRequest(_) | Content::AgentDecision(_))
     }
 
     /// A human-readable name for lists.
@@ -256,13 +406,16 @@ impl Content {
             Content::SecureNote(note) => &note.title,
             Content::Totp(totp) => &totp.issuer,
             Content::Passkey(passkey) => &passkey.rp_id,
+            Content::AgentRequest(request) => &request.origin,
+            Content::AgentDecision(_) => "",
         }
     }
 
     /// Whether the item matches a search query: a case-insensitive substring
     /// match against its non-secret, human-facing fields (titles, user names,
     /// URLs, issuers). Passwords, note bodies and seeds are never searched. An
-    /// empty query matches everything.
+    /// empty query matches every item. Records ([`Self::is_record`]) match
+    /// no query.
     pub fn matches(&self, query: &str) -> bool {
         let query = query.trim().to_lowercase();
         let hit = |field: &str| field.to_lowercase().contains(&query);
@@ -275,6 +428,7 @@ impl Content {
             Content::Passkey(passkey) => {
                 hit(&passkey.rp_id) || hit(&passkey.rp_name) || hit(&passkey.user_name)
             }
+            Content::AgentRequest(_) | Content::AgentDecision(_) => false,
         }
     }
 
@@ -302,7 +456,7 @@ impl Content {
 #[derive(Clone, PartialEq, Message)]
 #[prost(skip_debug)]
 struct ItemRecord {
-    #[prost(oneof = "Content", tags = "1, 2, 3, 4")]
+    #[prost(oneof = "Content", tags = "1, 2, 3, 4, 5, 6")]
     content: Option<Content>,
 }
 
@@ -351,6 +505,8 @@ item!(Login, Login, Password);
 item!(SecureNote, SecureNote, Password);
 item!(TotpEntry, Totp, Totp);
 item!(PasskeyCredential, Passkey, Passkey);
+item!(AgentRequest, AgentRequest, Password);
+item!(AgentDecision, AgentDecision, Password);
 
 impl fmt::Debug for Content {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -391,6 +547,8 @@ mod tests {
             SecureNote::new("Wi-Fi", "passphrase: correct horse").into_content(),
             totp.into_content(),
             passkey().into_content(),
+            agent_request().into_content(),
+            agent_decision().into_content(),
         ];
         for content in contents {
             let bytes = content.to_plaintext();
@@ -476,6 +634,83 @@ mod tests {
         assert_eq!(
             format!("{:?}", login().into_content()),
             "Content::Login(<redacted>)"
+        );
+    }
+
+    fn agent_request() -> AgentRequest {
+        AgentRequest {
+            agent: "claude-code 2.1.0".into(),
+            origin: "https://example.com".into(),
+            login_item_id: vec![5; 16],
+            login_title: "Example".into(),
+            login_username: "alice".into(),
+            requested_ms: 1_700_000_000_000,
+            state: AgentState::Approved as i32,
+            decided_ms: 1_700_000_010_000,
+            decided_by: vec![6; 16],
+            ended_ms: 0,
+            device_id: vec![6; 16],
+        }
+    }
+
+    fn agent_decision() -> AgentDecision {
+        AgentDecision {
+            request_item_id: vec![7; 16],
+            verdict: AgentVerdict::Approve as i32,
+            decided_ms: 1_700_000_010_000,
+            device_id: vec![8; 16],
+        }
+    }
+
+    #[test]
+    fn records_of_the_audit_log_are_not_items_of_the_user() {
+        for record in [
+            agent_request().into_content(),
+            agent_decision().into_content(),
+        ] {
+            assert!(record.is_record());
+            assert_eq!(record.kind().domain(), DomainId::Password);
+            // Not even the empty query, which matches every item.
+            assert!(!record.matches(""));
+            assert!(!record.matches("example"));
+        }
+        assert!(!login().into_content().is_record());
+        assert!(login().into_content().matches(""));
+        assert_eq!(agent_request().state(), AgentState::Approved);
+        assert_eq!(agent_decision().verdict(), AgentVerdict::Approve);
+    }
+
+    #[test]
+    fn only_waiting_and_approved_requests_can_still_change() {
+        for state in [AgentState::Pending, AgentState::Approved] {
+            assert!(!state.is_final(), "{}", state.name());
+        }
+        for state in [
+            AgentState::Used,
+            AgentState::Denied,
+            AgentState::Expired,
+            AgentState::Cancelled,
+            AgentState::Revoked,
+        ] {
+            assert!(state.is_final(), "{}", state.name());
+        }
+    }
+
+    #[test]
+    fn records_keep_their_tags() {
+        // ItemRecord.agent_request = 5, ItemRecord.agent_decision = 6: part of
+        // the on-disk format, as the other kinds.
+        let mut request = AgentRequest::default();
+        request.agent = "a".into();
+        assert_eq!(
+            request.into_content().to_plaintext().as_slice(),
+            [0x2A, 0x03, 0x0A, 0x01, b'a']
+        );
+        let mut decision = AgentDecision::default();
+        decision.verdict = AgentVerdict::Deny as i32;
+        assert_eq!(
+            decision.into_content().to_plaintext().as_slice(),
+            [0x32, 0x02, 0x10, 0x02]
         );
     }
 }

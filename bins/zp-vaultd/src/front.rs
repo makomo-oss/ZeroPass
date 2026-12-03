@@ -706,9 +706,17 @@ fn permitted(role: Role, request: &request::Body) -> bool {
                 | request::Body::PasskeyCreate(_)
                 | request::Body::PasskeyGet(_)
         ),
-        // What this role may ask beyond the state of the vault is defined
-        // together with the agent broker (P7-01).
-        Role::Broker => matches!(request, request::Body::Status(_)),
+        // The agent broker: the logins of a site without their secrets, and
+        // sign-in requests for the user to answer (`docs/spec/broker.md` §9).
+        // Nothing it may ask is answered with a secret.
+        Role::Broker => matches!(
+            request,
+            request::Body::Status(_)
+                | request::Body::AgentLogins(_)
+                | request::Body::AgentRequestLogin(_)
+                | request::Body::AgentRequestStatus(_)
+                | request::Body::AgentCancel(_)
+        ),
         // The key agent only answers.
         Role::KeyAgent => matches!(request, request::Body::KeyAgentAttach(_)),
         Role::Unspecified => false,

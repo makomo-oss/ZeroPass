@@ -166,6 +166,8 @@ impl Vault {
                     summary.passkeys += 1;
                     item.passkey = Some(passkey);
                 }
+                // The audit log of the agent broker is not the user's items.
+                Content::AgentRequest(_) | Content::AgentDecision(_) => continue,
             }
             items.push(item);
         }

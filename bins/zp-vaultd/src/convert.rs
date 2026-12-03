@@ -106,8 +106,9 @@ pub(crate) fn vault_error(error: VaultError) -> proto::Error {
     proto::Error::new(code, message)
 }
 
-/// The summary of an item for lists: no secrets.
-pub(crate) fn summary(id: ItemId, content: &Content) -> proto::ItemSummary {
+/// The summary of an item for lists: no secrets. `None` for a record of the
+/// audit log, which is not an item of the user's.
+pub(crate) fn summary(id: ItemId, content: &Content) -> Option<proto::ItemSummary> {
     let (kind, username, urls) = match content {
         Content::Login(login) => (
             proto::ItemKind::Login,
@@ -121,20 +122,21 @@ pub(crate) fn summary(id: ItemId, content: &Content) -> proto::ItemSummary {
             passkey.user_name.clone(),
             Vec::new(),
         ),
+        Content::AgentRequest(_) | Content::AgentDecision(_) => return None,
     };
-    proto::ItemSummary {
+    Some(proto::ItemSummary {
         item_id: id.as_bytes().to_vec(),
         kind: kind as i32,
         title: content.title().to_owned(),
         username,
         urls,
-    }
+    })
 }
 
 /// What a client may see of an item (`docs/spec/ipc.md` §6): everything of a
 /// login or a note, but neither the seed of a TOTP entry nor the private key of
-/// a passkey.
-pub(crate) fn item(id: ItemId, content: &Content) -> proto::Item {
+/// a passkey. A record of the audit log is not an item: `ITEM_NOT_FOUND`.
+pub(crate) fn item(id: ItemId, content: &Content) -> Result<proto::Item, proto::Error> {
     let content = match content {
         Content::Login(login) => item::Content::Login(proto::Login {
             title: login.title.clone(),
@@ -158,11 +160,14 @@ pub(crate) fn item(id: ItemId, content: &Content) -> proto::Item {
             rp_id: passkey.rp_id.clone(),
             user_name: passkey.user_name.clone(),
         }),
+        Content::AgentRequest(_) | Content::AgentDecision(_) => {
+            return Err(vault_error(VaultError::ItemNotFound));
+        }
     };
-    proto::Item {
+    Ok(proto::Item {
         item_id: id.as_bytes().to_vec(),
         content: Some(content),
-    }
+    })
 }
 
 /// An item handed in by a client, as the vault's own type.
@@ -248,7 +253,7 @@ mod tests {
             }
         }
         // What may be shown is there.
-        match item(id, &entry).content {
+        match item(id, &entry).unwrap().content {
             Some(item::Content::Totp(info)) => {
                 assert_eq!(info.issuer, "Example");
                 assert_eq!(info.account, "alice");

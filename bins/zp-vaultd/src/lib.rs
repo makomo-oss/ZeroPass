@@ -15,6 +15,7 @@
 mod agent;
 mod back;
 mod bridge;
+mod broker;
 mod convert;
 pub mod embedded;
 mod front;
