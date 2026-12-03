@@ -339,6 +339,38 @@ impl Service {
         crate::bridge::check(self.vault(&mut state)?, origin, top, item_id)
     }
 
+    /// Whether the sign-in request `id` waits for an answer that may be an
+    /// approval (`docs/spec/broker.md` §6.2): only then is the user verified.
+    pub(crate) fn agent_may_approve(&self, id: &[u8]) -> Result<bool, proto::Error> {
+        let mut state = self.state();
+        let (vault, agents) = self.vault_and_agents(&mut state)?;
+        agents.may_approve(vault, id)
+    }
+
+    /// Approves or denies a sign-in request; approves only if the user was
+    /// `verified` for it, as [`Self::agent_may_approve`] asked.
+    pub(crate) fn agent_decide(&self, decide: &proto::AgentDecide, verified: bool) -> Reply {
+        let mut state = self.state();
+        let (vault, agents) = self.vault_and_agents(&mut state)?;
+        agents.decide(vault, &decide.request_id, decide.approve, verified)
+    }
+
+    /// Checks the master password and unlocks nothing: the user's
+    /// verification on a device without a hardware key store
+    /// (`docs/spec/broker.md` §6.2).
+    pub(crate) fn verify_master_password(&self, password: &str) -> Result<(), proto::Error> {
+        if password.is_empty() {
+            return Err(proto::Error::new(
+                ErrorCode::WrongPassword,
+                "approving on this device needs the master password",
+            ));
+        }
+        let mut state = self.state();
+        self.vault(&mut state)?
+            .verify_master_password(password)
+            .map_err(vault_error)
+    }
+
     /// Whether the vault has `domain`. `false` if there is no vault yet.
     pub(crate) fn has_domain(&self, domain: DomainId) -> Result<bool, proto::Error> {
         if !self.exists() {
@@ -512,10 +544,12 @@ impl Service {
     }
 
     fn status(&self, state: &mut State) -> Result<proto::StatusReply, proto::Error> {
+        let agent_approver = state.agents.approver();
         if state.vault.is_none() && !self.on_disk() {
             return Ok(proto::StatusReply {
                 sandboxed: zp_sandbox::is_sandboxed(),
                 pid: std::process::id(),
+                agent_approver,
                 ..proto::StatusReply::default()
             });
         }
@@ -537,6 +571,7 @@ impl Service {
             has_recovery_kit: vault.has_recovery_kit().map_err(vault_error)?,
             sandboxed: zp_sandbox::is_sandboxed(),
             pid: std::process::id(),
+            agent_approver,
         })
     }
 
@@ -1002,6 +1037,26 @@ impl Service {
             Body::AgentCancel(request) => {
                 let (vault, agents) = self.vault_and_agents(state)?;
                 agents.cancel(vault, &request.request_id)
+            }
+            Body::AgentPending(_) => {
+                let State { vault, agents, .. } = state;
+                agents.pending(vault.as_mut())
+            }
+            // The user is verified first, where the clients connect: there
+            // is no approving without that (`Self::agent_decide`).
+            Body::AgentDecide(_) => Err(bad_request(
+                "a decision on a sign-in request is not one this process answers",
+            )),
+            Body::AgentLog(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.audit_log(vault, request.limit)
+            }
+            Body::SyncApply(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                let (reply, written) = crate::sync::apply(vault, &request)?;
+                // Decisions on sign-in requests made on other devices.
+                agents.synced(vault, &written);
+                Ok(reply)
             }
             Body::BridgeFind(request) => crate::bridge::find(self.vault(state)?, &request),
             Body::BridgeFill(request) => crate::bridge::fill(self.vault(state)?, &request),

@@ -7,12 +7,12 @@
 //! Nothing done for an agent counts as the user's activity: the vault is used
 //! quietly, and locks itself as if the agent were not there (§5.4).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use zp_crypto::{DomainId, ItemId, Password};
 use zp_ipc::proto::{self, ErrorCode, response};
 use zp_origin::{Match, Origin};
-use zp_vault::model::{AgentRequest, AgentState, Content};
+use zp_vault::model::{AgentDecision, AgentRequest, AgentState, AgentVerdict, Content};
 use zp_vault::{Clock, Vault, VaultError};
 
 use crate::convert::{self, vault_error};
@@ -140,6 +140,105 @@ fn candidates(vault: &mut Vault, origin: &Origin) -> Result<Vec<Candidate>, prot
     Ok(found)
 }
 
+/// Until when a request may be answered (waiting) or used (approved), by
+/// the clock of the device that reads its record.
+fn deadline(record: &AgentRequest) -> Option<u64> {
+    match record.state() {
+        AgentState::Pending => Some(record.requested_ms.saturating_add(ANSWER_MS)),
+        AgentState::Approved => Some(record.decided_ms.saturating_add(GRANT_MS)),
+        _ => None,
+    }
+}
+
+/// The first decision on each request among `items`, by the request's
+/// item.
+fn first_decisions(items: &[(ItemId, Content)]) -> HashMap<ItemId, AgentDecision> {
+    let mut first: HashMap<ItemId, AgentDecision> = HashMap::new();
+    for (_, content) in items {
+        let Content::AgentDecision(decision) = content else {
+            continue;
+        };
+        let Some(request) = ItemId::from_slice(&decision.request_item_id) else {
+            continue;
+        };
+        let earlier = first
+            .get(&request)
+            .is_none_or(|known| decision.decided_ms < known.decided_ms);
+        if earlier {
+            first.insert(request, decision.clone());
+        }
+    }
+    first
+}
+
+/// A sign-in request as the vault records it: one that another device
+/// received, or that this device received before its daemon last started.
+struct Recorded {
+    id: ItemId,
+    record: AgentRequest,
+    /// The first decision any device recorded on it (§8.2).
+    decided: Option<AgentDecision>,
+}
+
+impl Recorded {
+    /// Reads the record of `id` and the decisions on it.
+    fn read(vault: &mut Vault, id: &[u8]) -> Result<Self, proto::Error> {
+        let id = convert::item_id(id).map_err(|_| unknown_request())?;
+        let items = vault.list::<Password>().map_err(vault_error)?;
+        let decided = first_decisions(&items).remove(&id);
+        let record = items
+            .into_iter()
+            .find_map(|(item, content)| match content {
+                Content::AgentRequest(record) if item == id => Some(record),
+                _ => None,
+            })
+            .ok_or_else(unknown_request)?;
+        Ok(Self {
+            id,
+            record,
+            decided,
+        })
+    }
+
+    /// Whether this device may still decide on it (§6.3): another device
+    /// received it, it waits, nobody decided yet, and it is not two minutes
+    /// old by this device's clock.
+    fn open(&self, device: &[u8], now: u64) -> bool {
+        self.record.device_id != device
+            && self.record.state() == AgentState::Pending
+            && self.decided.is_none()
+            && deadline(&self.record).is_some_and(|deadline| now < deadline)
+    }
+
+    /// What may be told of it. A decision that has not reached the device
+    /// that received the request yet shows as its decision.
+    fn state(&self, now: u64) -> proto::AgentRequestState {
+        let record = &self.record;
+        let (decided_ms, decided_by) = match &self.decided {
+            Some(decision) if record.decided_ms == 0 => {
+                (decision.decided_ms, decision.device_id.clone())
+            }
+            _ => (record.decided_ms, record.decided_by.clone()),
+        };
+        proto::AgentRequestState {
+            request_id: self.id.as_bytes().to_vec(),
+            state: record.state,
+            origin: record.origin.clone(),
+            item_id: record.login_item_id.clone(),
+            title: record.login_title.clone(),
+            username: record.login_username.clone(),
+            agent: record.agent.clone(),
+            requested_ms: record.requested_ms,
+            decided_ms,
+            decided_by,
+            ended_ms: record.ended_ms,
+            device_id: record.device_id.clone(),
+            remaining_ms: deadline(record).map_or(0, |deadline| deadline.saturating_sub(now)),
+            approver: false,
+        }
+    }
+}
+
 /// A sign-in request, as this daemon holds it.
 struct Request {
     /// The item of its record in the audit log.
@@ -158,11 +257,22 @@ impl Request {
 
     /// Until when it may be answered (waiting) or used (approved).
     fn deadline(&self) -> Option<u64> {
-        match self.state() {
-            AgentState::Pending => Some(self.record.requested_ms.saturating_add(ANSWER_MS)),
-            AgentState::Approved => Some(self.record.decided_ms.saturating_add(GRANT_MS)),
-            _ => None,
-        }
+        deadline(&self.record)
+    }
+
+    /// Approved, by `device`.
+    fn approve(&mut self, device: Vec<u8>, now: u64) {
+        self.record.state = AgentState::Approved as i32;
+        self.record.decided_ms = now;
+        self.record.decided_by = device;
+        self.unwritten = true;
+    }
+
+    /// Denied, by `device`.
+    fn deny(&mut self, device: Vec<u8>, now: u64) {
+        self.record.decided_ms = now;
+        self.record.decided_by = device;
+        self.end(AgentState::Denied, now);
     }
 
     fn end(&mut self, state: AgentState, now: u64) {
@@ -211,6 +321,22 @@ impl Agents {
         self.clock.now_ms()
     }
 
+    fn approver_at(&self, now: u64) -> bool {
+        self.approver_seen
+            .is_some_and(|seen| now.saturating_sub(seen) < APPROVER_MS)
+    }
+
+    /// Whether a user interface asked for the waiting requests a moment ago
+    /// (§6.2): someone is there to approve them, or to unlock.
+    pub(crate) fn approver(&self) -> bool {
+        self.approver_at(self.now())
+    }
+
+    /// No new request before a minute from `now` (§5.2).
+    fn hold_off(&mut self, now: u64) {
+        self.quiet_until = self.quiet_until.max(now.saturating_add(COOL_DOWN_MS));
+    }
+
     fn index(&self, id: &[u8]) -> Result<usize, proto::Error> {
         let id = convert::item_id(id).map_err(|_| unknown_request())?;
         self.requests
@@ -240,14 +366,224 @@ impl Agents {
             remaining_ms: request
                 .deadline()
                 .map_or(0, |deadline| deadline.saturating_sub(now)),
-            approver: self
-                .approver_seen
-                .is_some_and(|seen| now.saturating_sub(seen) < APPROVER_MS),
+            approver: self.approver_at(now),
         }
     }
 
     fn reply(&self, index: usize, now: u64) -> Reply {
         Ok(response::Body::AgentRequestState(self.state_of(index, now)))
+    }
+
+    /// The requests this daemon received that wait for the user or are
+    /// approved and unused, the newest first (§6.2). Uses no key: the
+    /// vault is not even opened for it. Asking says that a user interface
+    /// is there to approve them.
+    pub(crate) fn pending(&mut self, vault: Option<&mut Vault>) -> Reply {
+        let now = self.now();
+        if let Some(vault) = vault {
+            self.refresh(vault, now);
+        }
+        self.approver_seen = Some(now);
+        let requests = (0..self.requests.len())
+            .rev()
+            .filter(|index| !self.requests[*index].state().is_final())
+            .map(|index| self.state_of(index, now))
+            .collect();
+        Ok(response::Body::AgentRequestList(proto::AgentRequestList {
+            requests,
+        }))
+    }
+
+    /// Whether the request `id` waits for an answer that may be an
+    /// approval: only then is the user asked to verify (§6.2). Otherwise
+    /// deciding on it changes nothing.
+    pub(crate) fn may_approve(
+        &mut self,
+        vault: &mut Vault,
+        id: &[u8],
+    ) -> Result<bool, proto::Error> {
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        if let Ok(index) = self.index(id) {
+            return Ok(self.requests[index].state() == AgentState::Pending);
+        }
+        let device = vault.device_id().as_bytes().to_vec();
+        Ok(Recorded::read(vault, id)?.open(&device, now))
+    }
+
+    /// Approves or denies the request `id` (§6.2, §6.3); an approval only
+    /// if the user was `verified` for it. A request another device received
+    /// is answered with a decision for sync to carry there. What can no
+    /// longer be decided stays as it is. The user's own doing: it counts as
+    /// activity, and keeps the vault unlocked for the grant to be used.
+    pub(crate) fn decide(
+        &mut self,
+        vault: &mut Vault,
+        id: &[u8],
+        approve: bool,
+        verified: bool,
+    ) -> Reply {
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        let device = vault.device_id().as_bytes().to_vec();
+        if approve && !verified {
+            // Nothing to approve: the request does not wait (any more).
+            return match self.index(id) {
+                Ok(index) => self.reply(index, now),
+                Err(_) => Ok(response::Body::AgentRequestState(
+                    Recorded::read(vault, id)?.state(now),
+                )),
+            };
+        }
+        if let Ok(index) = self.index(id) {
+            if self.requests[index].state() == AgentState::Pending {
+                if approve {
+                    self.requests[index].approve(device, now);
+                    log("the user approved a sign-in request of an AI agent");
+                } else {
+                    self.requests[index].deny(device, now);
+                    self.hold_off(now);
+                    log("the user denied a sign-in request of an AI agent");
+                }
+                self.store(vault, false);
+            }
+            return self.reply(index, now);
+        }
+        let mut recorded = Recorded::read(vault, id)?;
+        if recorded.open(&device, now) {
+            let verdict = if approve {
+                AgentVerdict::Approve
+            } else {
+                AgentVerdict::Deny
+            };
+            let decision = AgentDecision {
+                request_item_id: recorded.id.as_bytes().to_vec(),
+                verdict: verdict as i32,
+                decided_ms: now,
+                device_id: device,
+            };
+            vault.insert(decision.clone()).map_err(vault_error)?;
+            log(if approve {
+                "the user approved a sign-in request another device received"
+            } else {
+                "the user denied a sign-in request another device received"
+            });
+            recorded.decided = Some(decision);
+        }
+        Ok(response::Body::AgentRequestState(recorded.state(now)))
+    }
+
+    /// Follows the decisions on this daemon's requests that sync brought in
+    /// (§6.3); `written` are the items of the password domain that the
+    /// applied ops wrote. A decision that arrives after the request ended
+    /// (by this device's clock) changes nothing, but a revocation still ends
+    /// an approved request.
+    pub(crate) fn synced(&mut self, vault: &mut Vault, written: &[ItemId]) {
+        if written.is_empty()
+            || self
+                .requests
+                .iter()
+                .all(|request| request.state().is_final())
+        {
+            return;
+        }
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return;
+        }
+        let mut followed = false;
+        for item in written {
+            let Ok(Content::AgentDecision(decision)) =
+                vault.quietly(|vault| vault.get_content::<Password>(*item))
+            else {
+                continue;
+            };
+            let Some(index) = self
+                .requests
+                .iter()
+                .position(|request| request.id.as_bytes().as_slice() == decision.request_item_id)
+            else {
+                continue;
+            };
+            followed |= self.follow(index, &decision, now);
+        }
+        if followed {
+            // The user decided, if on another device.
+            self.store(vault, false);
+        }
+    }
+
+    /// Follows one decision on the request at `index`; whether it changed.
+    fn follow(&mut self, index: usize, decision: &AgentDecision, now: u64) -> bool {
+        let request = &mut self.requests[index];
+        let device = decision.device_id.clone();
+        match (request.state(), decision.verdict()) {
+            (AgentState::Pending, AgentVerdict::Approve) => {
+                request.approve(device, now);
+                log("a sign-in request of an AI agent was approved on another device");
+            }
+            (AgentState::Pending, AgentVerdict::Deny) => {
+                request.deny(device, now);
+                self.hold_off(now);
+                log("a sign-in request of an AI agent was denied on another device");
+            }
+            (AgentState::Pending, AgentVerdict::Revoke) => {
+                request.end(AgentState::Revoked, now);
+                self.hold_off(now);
+            }
+            (AgentState::Approved, AgentVerdict::Revoke) => {
+                request.end(AgentState::Revoked, now);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The audit log (§8.3): the records of the sign-in requests of every
+    /// device, the newest first, at most `limit` of them (0 for all). The
+    /// requests this daemon holds are told as they stand, even before their
+    /// records are written.
+    pub(crate) fn audit_log(&mut self, vault: &mut Vault, limit: u32) -> Reply {
+        let now = self.now();
+        self.refresh(vault, now);
+        let items = vault.list::<Password>().map_err(vault_error)?;
+        let mut decisions = first_decisions(&items);
+        let mut requests: Vec<proto::AgentRequestState> = items
+            .into_iter()
+            .filter_map(|(id, content)| match content {
+                Content::AgentRequest(record) => Some((id, record)),
+                _ => None,
+            })
+            .map(
+                |(id, record)| match self.requests.iter().position(|request| request.id == id) {
+                    Some(index) => self.state_of(index, now),
+                    None => Recorded {
+                        id,
+                        record,
+                        decided: decisions.remove(&id),
+                    }
+                    .state(now),
+                },
+            )
+            .collect();
+        requests.sort_by(|a, b| {
+            b.requested_ms
+                .cmp(&a.requested_ms)
+                .then_with(|| b.request_id.cmp(&a.request_id))
+        });
+        if limit > 0 {
+            requests.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        }
+        Ok(response::Body::AgentRequestList(proto::AgentRequestList {
+            requests,
+        }))
     }
 
     /// The logins of the site an agent names (§3.3), without secrets.
@@ -381,7 +717,7 @@ impl Agents {
         self.refresh(vault, now);
         match self.requests[index].state() {
             AgentState::Pending => {
-                self.quiet_until = self.quiet_until.max(now.saturating_add(COOL_DOWN_MS));
+                self.hold_off(now);
                 self.requests[index].end(AgentState::Cancelled, now);
             }
             AgentState::Approved => self.requests[index].end(AgentState::Cancelled, now),
@@ -470,13 +806,26 @@ impl Agents {
         self.write(vault);
     }
 
-    /// Writes the records that changed, if the password domain is unlocked.
+    /// Writes the records that changed, if the password domain is unlocked,
+    /// quietly: what is done for an agent is not the user's activity.
     fn write(&mut self, vault: &mut Vault) {
+        self.store(vault, true);
+    }
+
+    /// Writes the records that changed, if the password domain is unlocked;
+    /// unless `quietly`, as the user's activity.
+    fn store(&mut self, vault: &mut Vault, quietly: bool) {
         if !vault.is_unlocked(DomainId::Password) {
             return;
         }
         for request in self.requests.iter_mut().filter(|request| request.unwritten) {
-            match vault.quietly(|vault| vault.update(request.id, request.record.clone())) {
+            let (id, record) = (request.id, request.record.clone());
+            let written = if quietly {
+                vault.quietly(|vault| vault.update(id, record))
+            } else {
+                vault.update(id, record)
+            };
+            match written {
                 Ok(()) => request.unwritten = false,
                 // Written when the domain is unlocked again.
                 Err(VaultError::Locked(_)) => {}

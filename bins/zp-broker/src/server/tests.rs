@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use zp_ipc::proto::{self, AgentState, request};
 
 use super::*;
-use crate::fake::{Fake, state};
+use crate::fake::{Fake, Started, state};
 use crate::rpc::{INVALID_REQUEST, PARSE_ERROR};
 
 /// What the server wrote, shared with the test.
@@ -49,7 +49,12 @@ impl Written {
 fn server(fake: Fake, timing: Timing) -> (Server<Fake>, Written) {
     let written = Written::default();
     (
-        Server::new(fake, Output::new(written.clone()), timing),
+        Server::new(
+            fake,
+            Output::new(written.clone()),
+            timing,
+            Arc::new(Started::default()),
+        ),
         written,
     )
 }

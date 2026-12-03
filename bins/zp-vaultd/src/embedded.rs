@@ -168,6 +168,37 @@ impl Inner {
         .map(drop)
     }
 
+    /// Verifies the user before an approval (`docs/spec/broker.md` §6.3):
+    /// through a domain the hardware key store unlocks (biometrics), locked
+    /// afterwards if it was locked before; on a device without such a
+    /// domain, with the master password.
+    fn verify_for_approval(&self, master_password: &str) -> Result<(), proto::Error> {
+        for domain in [DomainId::Totp, DomainId::Passkey] {
+            if !self.service.has_domain(domain)? {
+                continue;
+            }
+            let was_unlocked = self.service.unlocked(domain);
+            let verified = self.verify_user(domain);
+            if !was_unlocked && self.service.unlocked(domain) {
+                self.serve(request::Body::Lock(proto::Lock {
+                    domain: Some(convert::domain_to_proto(domain) as i32),
+                }))?;
+            }
+            return verified;
+        }
+        self.service.verify_master_password(master_password)
+    }
+
+    /// Approves or denies a sign-in request of an AI agent, as the front
+    /// of the daemon does.
+    fn agent_decide(&self, decide: &proto::AgentDecide) -> Reply {
+        let verified = decide.approve && self.service.agent_may_approve(&decide.request_id)?;
+        if verified {
+            self.verify_for_approval(&decide.master_password)?;
+        }
+        self.service.agent_decide(decide, verified)
+    }
+
     /// The one-time code tied to a login of the page, with the user verified
     /// for every code (`docs/spec/extension.md` §9).
     fn bridge_totp(&self, request: &proto::BridgeTotp) -> Reply {
@@ -245,6 +276,7 @@ impl Inner {
         use request::Body;
         match request {
             Body::BridgeTotp(totp) => self.bridge_totp(&totp),
+            Body::AgentDecide(decide) => self.agent_decide(&decide),
             Body::PasskeyCreate(create) => self.passkey_create(create),
             Body::PasskeyGet(get) => self.passkey_get(get),
             Body::Lock(lock) => {

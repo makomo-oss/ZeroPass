@@ -117,7 +117,7 @@ Protocol Buffers で定義する。定義の正本は `crates/zp-ipc/src/proto.r
 
 | 要求 | 応答 | 内容 |
 |---|---|---|
-| `Status` | `StatusReply` | 金庫の有無、金庫 ID、端末 ID、ドメインごとの状態（あるか、解錠中か、この端末にないドメインならほかの端末にある兆し `elsewhere`。ADR-0011）、復旧キットの有無 |
+| `Status` | `StatusReply` | 金庫の有無、金庫 ID、端末 ID、ドメインごとの状態（あるか、解錠中か、この端末にないドメインならほかの端末にある兆し `elsewhere`。ADR-0011）、復旧キットの有無、AI エージェントの要求に答える UI がいるか（`agent_approver`。`broker.md` §6.2） |
 | `CreateVault` | `StatusReply` | マスターパスワードと、あれば端末名（`device_name`。空ならデーモンの既定のコンピューター名）を受け取り、金庫ファイルを作る。プラットフォームの鍵ストアを使う設定で、鍵ストアが使えなければ `HARDWARE_UNAVAILABLE` で断る。`without_hardware` があれば、TOTP・パスキーのドメインなしで作る（ADR-0011） |
 | `RecoverVault` | `StatusReply` | 復旧鍵と新しいマスターパスワードで、金庫へのアクセスを取り戻す |
 | `Unlock` | `Done` | ドメインを解錠する。パスワードのドメインはマスターパスワードを添える。TOTP・パスキーのドメインは、デーモンが鍵エージェント（§13）を通じて生体認証を求める |
@@ -462,8 +462,8 @@ AI エージェントのログイン要求（`broker.md`）。番号 48〜55 を
 | 49 | `AgentRequestLogin` | Agent Broker | `AgentRequestState`（応答 34） | ログインの要求を作る |
 | 50 | `AgentRequestStatus` | Agent Broker | `AgentRequestState` | 要求の今の状態 |
 | 51 | `AgentCancel` | Agent Broker | `AgentRequestState` | 要求を取り消す |
-| 52 | `AgentPending` | UI | `AgentRequestList`（応答 35） | この端末が受けた、待ち中と承認済みの要求。鍵を使わない |
-| 53 | `AgentDecide` | UI | `AgentRequestState` | 承認（本人確認の後）か拒否 |
+| 52 | `AgentPending` | UI | `AgentRequestList`（応答 35） | この端末が受けた、待ち中と承認済みの要求。鍵を使わず、自動施錠の時計を進めない。尋ねた UI を「承認する人」として 3 秒覚える |
+| 53 | `AgentDecide` | UI | `AgentRequestState` | 承認（本人確認の後。Windows Hello、なければマスターパスワード）か拒否。ほかの端末の要求なら決定の記録を書く |
 | 54 | `AgentRevoke` | UI | `Done` | 1 件、またはすべてを取り消す |
 | 55 | `AgentLog` | UI | `AgentRequestList` | 監査ログ（金庫のアイテム） |
 

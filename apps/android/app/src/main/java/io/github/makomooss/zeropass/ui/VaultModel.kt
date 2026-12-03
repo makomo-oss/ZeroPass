@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.zp_ffi.AgentRequestInfo
 import uniffi.zp_ffi.DeviceInfo
 import uniffi.zp_ffi.Domain
 import uniffi.zp_ffi.DomainState
@@ -79,6 +80,10 @@ data class UiState(
     /** When the last sync ran and what it did, for the Devices tab. */
     val lastSync: String = "",
     val backgroundSync: Boolean = true,
+    /** The sign-in requests of AI agents, while their screen is shown. */
+    val agents: List<AgentRequestInfo>? = null,
+    /** When [agents] was read. */
+    val agentsAt: Long = 0L,
 ) {
     fun domain(domain: Domain): DomainState? = status?.domains?.firstOrNull { it.domain == domain }
     val unlocked: Boolean get() = domain(Domain.PASSWORD)?.unlocked == true
@@ -169,7 +174,7 @@ class VaultModel(application: Application) : AndroidViewModel(application) {
             val unlocked = status.domains.firstOrNull { it.domain == Domain.PASSWORD }?.unlocked == true
             if (!unlocked) {
                 // Locked (perhaps by the vault process): forget what was shown.
-                state = state.copy(items = null, open = null, draft = null, codes = null, passkeys = null)
+                state = state.copy(items = null, open = null, draft = null, codes = null, passkeys = null, agents = null)
             } else if (!wasUnlocked || state.items == null) {
                 loadItems()
             }
@@ -222,7 +227,7 @@ class VaultModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun select(tab: Tab) {
-        state = state.copy(tab = tab, open = null, draft = null)
+        state = state.copy(tab = tab, open = null, draft = null, agents = null)
         when (tab) {
             Tab.DEVICES -> loadDevices()
             Tab.VAULT -> loadItems()
@@ -591,6 +596,56 @@ class VaultModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Sign-in requests of AI agents (docs/spec/broker.md §6.3) -------------
+
+    /** Opens their screen: what the vault holds at once, then what sync brings. */
+    fun showAgents() {
+        state = state.copy(agents = state.agents ?: emptyList())
+        loadAgents()
+        syncForAgents()
+    }
+
+    fun hideAgents() {
+        state = state.copy(agents = null)
+    }
+
+    private fun loadAgents() {
+        viewModelScope.launch {
+            try {
+                val requests = withContext(Dispatchers.IO) { vault().agentRequests(AGENT_LOG_LIMIT) }
+                if (state.agents != null) state = state.copy(agents = requests, agentsAt = System.currentTimeMillis())
+            } catch (error: Exception) {
+                Log.w(TAG, "agent requests", error)
+            }
+        }
+    }
+
+    /** Syncs now, however recent the last sync, and shows what it brought. */
+    fun syncForAgents() {
+        if (!Vault.file(app).exists()) return
+        viewModelScope.launch {
+            syncing?.join()
+            quietSync()
+            syncing?.join()
+            loadAgents()
+        }
+    }
+
+    /**
+     * Approves or denies a request another device received; the answer is
+     * written to the vault and synced at once, for that device to follow.
+     */
+    fun decideAgent(request: AgentRequestInfo, approve: Boolean, masterPassword: String = "") {
+        run(if (approve) "Approving" else "Denying") {
+            Prompts.reason = "Approve a sign-in request of an AI agent"
+            vault().agentDecide(request.id, approve, masterPassword)
+            withContext(Dispatchers.Main) {
+                loadAgents()
+                syncForAgents()
+            }
+        }
+    }
+
     // --- Settings -----------------------------------------------------------------
 
     fun createRecoveryKit(replace: Boolean = false) {
@@ -690,6 +745,8 @@ class VaultModel(application: Application) : AndroidViewModel(application) {
         private const val SHOW_MILLIS = 30_000L
         /** How long one-time codes stay on screen. */
         private const val CODES_MILLIS = 60_000L
+        /** How many records of the audit log the screen shows. */
+        private const val AGENT_LOG_LIMIT = 30u
 
         /** A name for this phone in the vault. */
         val defaultName: String = Build.MODEL ?: "Android"

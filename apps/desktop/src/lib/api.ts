@@ -289,3 +289,47 @@ export const transfer = {
   cancel: () => invoke<void>("import_cancel"),
   export: (passphrase: string) => invoke<ExportResult>("export_vault", { passphrase }),
 };
+
+/** The state of a sign-in request of an AI agent (docs/spec/broker.md §5.1). */
+export type AgentState =
+  | "pending"
+  | "approved"
+  | "used"
+  | "denied"
+  | "expired"
+  | "cancelled"
+  | "revoked"
+  | "unknown";
+
+/** A sign-in request of an AI agent: no secret in it. */
+export interface AgentRequest {
+  id: string;
+  state: AgentState;
+  origin: string;
+  title: string;
+  username: string;
+  /** The name the agent gives itself: nobody checked it. */
+  agent: string;
+  remaining_ms: number;
+  /** Whether this device approved or denied it. */
+  decided_here: boolean;
+}
+
+export const agents = {
+  /** What this device received and waits or is approved, as of a second ago. */
+  requests: () => invoke<AgentRequest[]>("agent_requests"),
+  /**
+   * Approves (after Windows Hello, or `password` where there is none) or
+   * denies. Answers the request as it is afterwards.
+   */
+  decide: (requestId: string, approve: boolean, password?: string) =>
+    invoke<AgentRequest>("agent_decide", { requestId, approve, password: password ?? null }),
+  /** How a request ended, if the audit log can be read (unlocked). */
+  outcome: (requestId: string) => invoke<AgentRequest | null>("agent_outcome", { requestId }),
+};
+
+/** `m:ss`, rounded up. */
+export function minutesLeft(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}

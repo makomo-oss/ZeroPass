@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicUsize;
 use zp_ipc::proto::BridgeLogin;
 
 use super::*;
-use crate::fake::{Fake, remote, state};
+use crate::fake::{Fake, Started, remote, state};
 
 const AGENT: &str = "claude-code 2.1.0";
 
@@ -25,6 +25,7 @@ fn run(fake: &Fake, timing: Timing, call: &Call) -> Result<Value, ToolError> {
     let tools = Tools {
         daemon: fake,
         timing,
+        app: &Started::default(),
         agent: AGENT,
     };
     tools.run(call, &AtomicBool::new(false)).unwrap()
@@ -273,6 +274,7 @@ fn a_cancelled_wait_is_not_answered() {
             wait: Duration::from_secs(60),
             poll: Duration::from_millis(5),
         },
+        app: &Started::default(),
         agent: AGENT,
     };
     let cancelled = AtomicBool::new(false);
@@ -453,4 +455,80 @@ fn every_state_comes_with_a_next_step() {
         // Nothing of the login beyond its identifier.
         assert!(told.get("username").is_none() && told.get("title").is_none());
     }
+}
+
+fn run_with(fake: &Fake, app: &Started, call: &Call) -> Result<Value, ToolError> {
+    let tools = Tools {
+        daemon: fake,
+        timing: quick(),
+        app,
+        agent: AGENT,
+    };
+    tools.run(call, &AtomicBool::new(false)).unwrap()
+}
+
+/// A request for GitHub as the daemon tells it, with or without someone
+/// there to answer.
+fn waiting(approver: bool) -> response::Body {
+    let response::Body::AgentRequestState(mut told) = state(AgentState::Pending, 100_000) else {
+        unreachable!()
+    };
+    told.approver = approver;
+    response::Body::AgentRequestState(told)
+}
+
+#[test]
+fn with_nobody_there_to_answer_the_desktop_application_is_started() {
+    // Nobody at first; the application comes up and asks.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let fake = {
+        let asked = Arc::clone(&asked);
+        Fake::new(move |_| {
+            let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+            Ok(waiting(!first))
+        })
+    };
+    let app = Started::default();
+    let told = run_with(&fake, &app, &request_login(None)).unwrap();
+    assert_eq!(told["state"], json!("pending"));
+    assert_eq!(app.count(), 1);
+
+    // Someone is there: nothing is started.
+    let fake = Fake::new(|_| Ok(waiting(true)));
+    let app = Started::default();
+    run_with(&fake, &app, &request_login(None)).unwrap();
+    run_with(&fake, &app, &login_status()).unwrap();
+    assert_eq!(app.count(), 0);
+}
+
+#[test]
+fn a_locked_vault_starts_the_desktop_application_unless_one_is_there() {
+    for there in [false, true] {
+        let fake = Fake::new(move |body| match body {
+            request::Body::Status(_) => Ok(response::Body::Status(proto::StatusReply {
+                vault_exists: true,
+                agent_approver: there,
+                ..proto::StatusReply::default()
+            })),
+            _ => Err(remote(proto::ErrorCode::Locked)),
+        });
+        let app = Started::default();
+        let error = run_with(&fake, &app, &request_login(None)).unwrap_err();
+        assert_eq!(error.kind, "locked");
+        assert_eq!(app.count(), usize::from(!there), "someone there: {there}");
+        // Only a request to sign in calls the user.
+        let app = Started::default();
+        let error = run_with(&fake, &app, &list_logins("https://github.com")).unwrap_err();
+        assert_eq!(error.kind, "locked");
+        assert_eq!(app.count(), 0);
+    }
+}
+
+#[test]
+fn a_daemon_not_running_starts_the_desktop_application() {
+    let fake = Fake::new(|_| Err(Failure::NotRunning));
+    let app = Started::default();
+    let error = run_with(&fake, &app, &request_login(None)).unwrap_err();
+    assert_eq!(error.kind, "not_running");
+    assert_eq!(app.count(), 1);
 }

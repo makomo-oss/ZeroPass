@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use zp_ipc::proto::{self, AgentState, ErrorCode, request, response};
 use zp_origin::Origin;
 
+use crate::app::App;
 use crate::daemon::{Daemon, Failure};
 
 /// How long `request_login` and `login_status` wait while the user has not
@@ -438,6 +439,8 @@ fn pause(period: Duration, cancelled: &AtomicBool) -> bool {
 pub(crate) struct Tools<'a, D: Daemon + ?Sized> {
     pub(crate) daemon: &'a D,
     pub(crate) timing: Timing,
+    /// Started when nobody is there to approve or to unlock (§6.2).
+    pub(crate) app: &'a dyn App,
     /// The name the agent's client gives itself (§6.1).
     pub(crate) agent: &'a str,
 }
@@ -455,7 +458,12 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
             Call::ListLogins { url } => self.list(url),
             Call::RequestLogin { url, login } => match self.request(url, login.as_deref()) {
                 Ok(state) => return self.wait(state, started, cancelled),
-                Err(error) => Err(error),
+                Err(error) => {
+                    if error.kind == "locked" || error.kind == "not_running" {
+                        self.call_for_unlock();
+                    }
+                    Err(error)
+                }
             },
             Call::LoginStatus { request } => match self.status(request) {
                 Ok(state) => return self.wait(state, started, cancelled),
@@ -538,8 +546,22 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
         }
     }
 
+    /// The vault is locked, or its daemon not running: starts the desktop
+    /// application for the user to start and unlock it, unless one is there
+    /// already (§3.6).
+    fn call_for_unlock(&self) {
+        let there = matches!(
+            self.daemon.call(request::Body::Status(proto::Status {})),
+            Ok(response::Body::Status(status)) if status.agent_approver
+        );
+        if !there {
+            self.app.start();
+        }
+    }
+
     /// Waits while the user has not answered, at most [`Timing::wait`] from
-    /// `started`.
+    /// `started`. With nobody there to answer, starts the desktop
+    /// application (§6.2).
     fn wait(
         &self,
         mut state: proto::AgentRequestState,
@@ -547,6 +569,9 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
         cancelled: &AtomicBool,
     ) -> Option<Result<Value, ToolError>> {
         while state.state() == AgentState::Pending && started.elapsed() < self.timing.wait {
+            if !state.approver {
+                self.app.start();
+            }
             if !pause(self.timing.poll, cancelled) {
                 return None;
             }

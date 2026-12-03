@@ -32,6 +32,7 @@ fn repeatable(request: &request::Body) -> bool {
             | Body::GetItem(_)
             | Body::TotpCode(_)
             | Body::ListDevices(_)
+            | Body::AgentPending(_)
     )
 }
 

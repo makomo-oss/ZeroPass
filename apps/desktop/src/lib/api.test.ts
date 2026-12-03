@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { domainState, errorMessage, isCommandError, type Status } from "./api";
+import { domainState, errorMessage, isCommandError, minutesLeft, type Status } from "./api";
 
 describe("errors", () => {
   it("recognises what a command throws", () => {
@@ -34,5 +34,15 @@ describe("status", () => {
     expect(domainState(status, "password")?.unlocked).toBe(true);
     expect(domainState(status, "totp")?.unlocked).toBe(false);
     expect(domainState(status, "passkey")).toBeUndefined();
+  });
+});
+
+describe("time left", () => {
+  it("is told in minutes and seconds, rounded up", () => {
+    expect(minutesLeft(120_000)).toBe("2:00");
+    expect(minutesLeft(103_000)).toBe("1:43");
+    expect(minutesLeft(1)).toBe("0:01");
+    expect(minutesLeft(0)).toBe("0:00");
+    expect(minutesLeft(-5)).toBe("0:00");
   });
 });
