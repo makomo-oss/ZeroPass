@@ -9,6 +9,7 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod agents;
 mod clipboard;
 mod commands;
 mod daemon;
@@ -70,6 +71,8 @@ pub(crate) struct AppState {
     pub(crate) pending_import: transfer::PendingImport,
     /// The pairing this device offers, if any.
     pub(crate) pairing: devices::Pairing,
+    /// The sign-in requests of AI agents, as last asked.
+    pub(crate) agents: agents::Watch,
 }
 
 /// Whether the page may navigate to `url`: only to the application's own
@@ -142,6 +145,7 @@ fn main() {
         sync_started: std::sync::Arc::default(),
         pairing: devices::Pairing::default(),
         pending_import: transfer::PendingImport::default(),
+        agents: agents::Watch::default(),
     };
 
     let built = tauri::Builder::default()
@@ -184,6 +188,9 @@ fn main() {
             transfer::import_confirm,
             transfer::import_cancel,
             transfer::export_vault,
+            agents::agent_requests,
+            agents::agent_decide,
+            agents::agent_outcome,
         ])
         .setup(|app| {
             let config = app
@@ -203,15 +210,19 @@ fn main() {
             #[cfg(all(debug_assertions, windows))]
             let builder = end_to_end_port(builder);
             builder.build()?;
+            agents::watch(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!());
     match built {
-        Ok(app) => app.run(|_, event| {
+        Ok(app) => app.run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 // A secret copied a moment ago must not outlive the
                 // application on the clipboard.
                 clipboard::clear_now();
+                // Closing the window answers a sign-in request as the
+                // approval screen's default does: deny.
+                agents::deny_waiting(&tauri::Manager::state::<AppState>(app));
             }
         }),
         Err(error) => {

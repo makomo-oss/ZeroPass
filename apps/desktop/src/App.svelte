@@ -2,7 +2,16 @@
   import { onMount } from "svelte";
 
   import { watchActivity } from "./lib/activity";
-  import { api, domainState, errorMessage, type AppInfo, type Status } from "./lib/api";
+  import {
+    agents,
+    api,
+    domainState,
+    errorMessage,
+    type AgentRequest,
+    type AppInfo,
+    type Status,
+  } from "./lib/api";
+  import AgentApproval from "./lib/components/AgentApproval.svelte";
   import Splash from "./lib/screens/Splash.svelte";
   import Unlock from "./lib/screens/Unlock.svelte";
   import Vault from "./lib/screens/Vault.svelte";
@@ -10,12 +19,52 @@
 
   /** How often the state of the vault is asked for: it locks itself. */
   const POLL_MS = 5000;
+  /**
+   * How often the sign-in requests of AI agents are looked at. The Rust side
+   * asks the daemon every second, also while this window is hidden, and
+   * brings it to the front when one arrives; this reads what it learned.
+   */
+  const AGENT_POLL_MS = 1000;
 
   let status: Status | null = $state(null);
   let info: AppInfo | null = $state(null);
   let failure = $state("");
   let reportedReady = false;
   let polling = false;
+
+  let agentRequests: AgentRequest[] = $state([]);
+  /** The request on the approval screen, as it was when the screen opened. */
+  let approving: AgentRequest | null = $state(null);
+  /** Requests whose approval screen was closed: not opened again. */
+  const closed = new Set<string>();
+  let hardware = $derived(
+    status !== null &&
+      (domainState(status, "totp")?.available === true ||
+        domainState(status, "passkey")?.available === true),
+  );
+
+  async function pollAgents() {
+    try {
+      agentRequests = await agents.requests();
+    } catch {
+      return;
+    }
+    if (approving === null) {
+      const waiting = agentRequests.find(
+        (request) => request.state === "pending" && !closed.has(request.id),
+      );
+      if (waiting) {
+        // Whether Windows Hello is there decides how the user is checked.
+        await refresh();
+        approving = waiting;
+      }
+    }
+  }
+
+  function closeApproval() {
+    if (approving) closed.add(approving.id);
+    approving = null;
+  }
 
   type Screen = "loading" | "failure" | "welcome" | "unlock" | "vault";
   let screen: Screen = $derived.by(() => {
@@ -61,7 +110,9 @@
     }, POLL_MS);
     const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
+    const agentTimer = setInterval(() => void pollAgents(), AGENT_POLL_MS);
     return () => {
+      clearInterval(agentTimer);
       clearInterval(timer);
       window.removeEventListener("focus", onFocus);
       stopWatching();
@@ -99,6 +150,17 @@
   <Unlock onunlocked={() => void refresh()} />
 {:else if screen === "vault" && status}
   <Vault {status} {info} onlock={() => void lockAll()} onchanged={() => void refresh()} />
+{/if}
+
+{#if approving}
+  {#key approving.id}
+    <AgentApproval
+      request={approving}
+      live={agentRequests.find((request) => request.id === approving?.id)}
+      {hardware}
+      onclose={closeApproval}
+    />
+  {/key}
 {/if}
 
 <style>

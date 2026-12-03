@@ -523,3 +523,12 @@ fn a_locked_vault_starts_the_desktop_application_unless_one_is_there() {
         assert_eq!(app.count(), 0);
     }
 }
+
+#[test]
+fn a_daemon_not_running_starts_the_desktop_application() {
+    let fake = Fake::new(|_| Err(Failure::NotRunning));
+    let app = Started::default();
+    let error = run_with(&fake, &app, &request_login(None)).unwrap_err();
+    assert_eq!(error.kind, "not_running");
+    assert_eq!(app.count(), 1);
+}

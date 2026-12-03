@@ -459,7 +459,7 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
             Call::RequestLogin { url, login } => match self.request(url, login.as_deref()) {
                 Ok(state) => return self.wait(state, started, cancelled),
                 Err(error) => {
-                    if error.kind == "locked" {
+                    if error.kind == "locked" || error.kind == "not_running" {
                         self.call_for_unlock();
                     }
                     Err(error)
@@ -546,8 +546,9 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
         }
     }
 
-    /// The vault is locked: starts the desktop application for the user to
-    /// unlock it, unless one is there already (§3.6).
+    /// The vault is locked, or its daemon not running: starts the desktop
+    /// application for the user to start and unlock it, unless one is there
+    /// already (§3.6).
     fn call_for_unlock(&self) {
         let there = matches!(
             self.daemon.call(request::Body::Status(proto::Status {})),
