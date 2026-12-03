@@ -16,6 +16,8 @@
 | [0010](0010-passkey-engine.md) | パスキーエンジンは自作し、1Password の `passkey` クレート群は採用しない | 採用 |
 | [0011](0011-hardware-domains-later.md) | TOTP とパスキーのドメインは、後から受け取る・作ることができる | 採用 |
 | [0012](0012-android-vault-process.md) | Android では金庫を分離プロセスのメモリ上で開き、ファイルと鍵ストアはアプリのプロセスが受け持つ | 採用 |
+| [0013](0013-mcp-server-in-house.md) | Agent Broker の MCP サーバーは自作し、`rmcp` を使わない | 採用 |
+| [0014](0014-agent-requests-in-the-vault.md) | AI のログイン要求と決定を金庫のアイテムとして記録し、同期でほかの端末の承認を運ぶ | 採用 |
 
 ## テンプレート
 
