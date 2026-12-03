@@ -1165,3 +1165,161 @@ fn a_domain_is_set_up_later_and_served_by_its_worker() {
     assert_eq!(agent.prompts.load(Ordering::SeqCst), prompts);
     assert_eq!(fixture.list(D::Totp, "").len(), 1);
 }
+
+fn agent_logins(origin: &str) -> request::Body {
+    request::Body::AgentLogins(proto::AgentLogins {
+        origin: origin.into(),
+    })
+}
+
+fn agent_request(origin: &str) -> request::Body {
+    request::Body::AgentRequestLogin(proto::AgentRequestLogin {
+        origin: origin.into(),
+        item_id: Vec::new(),
+        agent: "test-agent 1.0".into(),
+    })
+}
+
+fn agent_status(id: &[u8]) -> request::Body {
+    request::Body::AgentRequestStatus(proto::AgentRequestStatus {
+        request_id: id.to_vec(),
+    })
+}
+
+impl Fixture {
+    fn agent_state(&self, request: request::Body) -> proto::AgentRequestState {
+        match self.call_as(Role::Broker, request).unwrap() {
+            response::Body::AgentRequestState(state) => state,
+            _ => panic!("not the state of a request"),
+        }
+    }
+}
+
+#[test]
+fn the_agent_broker_gets_logins_without_secrets_and_asks_the_user() {
+    let fixture = fixture(KeyStoreChoice::None);
+    fixture.create();
+    let id = fixture.add(login("Example", "hunter2-hunter2"));
+    let list = match fixture
+        .call_as(Role::Broker, agent_logins("https://example.com/login"))
+        .unwrap()
+    {
+        response::Body::AgentLoginList(list) => list,
+        _ => panic!("not a list of logins"),
+    };
+    assert_eq!(list.origin, "https://example.com");
+    assert_eq!(list.logins.len(), 1);
+    assert_eq!(list.logins[0].item_id, id);
+    assert_eq!(list.logins[0].username, "alice");
+    let state = fixture.agent_state(agent_request("https://example.com"));
+    assert_eq!(state.state(), proto::AgentState::Pending);
+    assert_eq!(state.item_id, id);
+    for printed in [format!("{list:?}"), format!("{state:?}")] {
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
+    let again = fixture.agent_state(agent_status(&state.request_id));
+    assert_eq!(again.state(), proto::AgentState::Pending);
+
+    // Nothing else of the vault.
+    for request in [
+        get(&id),
+        request::Body::ListItems(proto::ListItems {
+            domain: D::Password as i32,
+            query: String::new(),
+        }),
+        request::Body::TotpCode(proto::TotpCode {
+            item_id: id.clone(),
+        }),
+        request::Body::BridgeFind(proto::BridgeFind {
+            origin: "https://example.com".into(),
+            top_origin: String::new(),
+        }),
+        request::Body::BridgeFill(proto::BridgeFill {
+            origin: "https://example.com".into(),
+            top_origin: String::new(),
+            item_id: id.clone(),
+        }),
+        request::Body::Unlock(proto::Unlock {
+            domain: D::Password as i32,
+            master_password: PASSWORD.into(),
+        }),
+        request::Body::Lock(proto::Lock { domain: None }),
+        request::Body::AddItem(proto::AddItem {
+            item: Some(proto::NewItem {
+                content: Some(login("Mine", "hunter2-hunter2")),
+            }),
+        }),
+        request::Body::ExportVault(proto::ExportVault::default()),
+        request::Body::Shutdown(proto::Shutdown {}),
+    ] {
+        let error = fixture.call_as(Role::Broker, request).err().unwrap();
+        assert_eq!(error.code, ErrorCode::Denied as i32);
+    }
+    // And what the broker may ask is the broker's (and the user's).
+    for role in [Role::Bridge, Role::Sync, Role::KeyAgent] {
+        for request in [
+            agent_logins("https://example.com"),
+            agent_request("https://example.com"),
+            agent_status(&state.request_id),
+            request::Body::AgentCancel(proto::AgentCancel {
+                request_id: state.request_id.clone(),
+            }),
+        ] {
+            let error = fixture.call_as(role, request).err().unwrap();
+            assert_eq!(error.code, ErrorCode::Denied as i32, "{role:?}");
+        }
+    }
+    assert!(fixture.unlocked(D::Password));
+}
+
+#[test]
+fn records_of_the_audit_log_are_not_the_users_items() {
+    let fixture = fixture(KeyStoreChoice::None);
+    fixture.create();
+    let id = fixture.add(login("Example", "hunter2-hunter2"));
+    let record = fixture
+        .agent_state(agent_request("https://example.com"))
+        .request_id;
+    // Not listed, not found.
+    let items = fixture.list(D::Password, "");
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].item_id, id);
+    assert_eq!(fixture.list(D::Password, "example").len(), 1);
+    assert_eq!(fixture.code(get(&record)), ErrorCode::ItemNotFound);
+    // Neither changed nor deleted by a client.
+    let update = request::Body::UpdateItem(proto::UpdateItem {
+        item_id: record.clone(),
+        item: Some(proto::NewItem {
+            content: Some(login("Example", "hunter2-hunter2")),
+        }),
+    });
+    assert_eq!(fixture.code(update), ErrorCode::ItemNotFound);
+    let delete = request::Body::DeleteItem(proto::DeleteItem {
+        item_id: record.clone(),
+    });
+    assert_eq!(fixture.code(delete), ErrorCode::ItemNotFound);
+    let state = fixture.agent_state(agent_status(&record));
+    assert_eq!(state.state(), proto::AgentState::Pending);
+}
+
+#[test]
+fn locking_the_vault_revokes_the_requests_of_agents() {
+    let fixture = fixture(KeyStoreChoice::None);
+    fixture.create();
+    fixture.add(login("Example", "hunter2-hunter2"));
+    let record = fixture
+        .agent_state(agent_request("https://example.com"))
+        .request_id;
+    fixture.lock();
+    let state = fixture.agent_state(agent_status(&record));
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+    // Locked, the broker learns that and nothing else.
+    let error = fixture
+        .call_as(Role::Broker, agent_logins("https://example.com"))
+        .err()
+        .unwrap();
+    assert_eq!(error.code, ErrorCode::Locked as i32);
+    fixture.unlock(D::Password, PASSWORD).unwrap();
+    let state = fixture.agent_state(agent_status(&record));
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+}

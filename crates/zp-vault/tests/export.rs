@@ -5,7 +5,10 @@
 
 use zp_crypto::{DomainId, InsecureSoftwareKeyStore, KdfParams, Passkey, Password, Totp};
 use zp_vault::export::{ExportError, MAGIC};
-use zp_vault::model::{Content, Login, PasskeyCredential, SecureNote, TotpEntry};
+use zp_vault::model::{
+    AgentDecision, AgentRequest, AgentState, Content, Login, PasskeyCredential, SecureNote,
+    TotpEntry,
+};
 use zp_vault::{CreateOptions, KdfChoice, Vault, VaultError};
 
 const PASSWORD: &str = "correct horse battery staple";
@@ -51,6 +54,16 @@ fn everything_comes_back_in_another_vault_with_its_links() {
         .insert(TotpEntry::new("Bank", "alice", vec![5; 20]).for_login(bank))
         .unwrap();
     source.insert(passkey()).unwrap();
+    // The audit log of the agent broker is not exported: it is not the
+    // user's, and an import would make it look like requests of the new vault.
+    let mut request = AgentRequest::default();
+    request.origin = "https://bank.example.com".into();
+    request.login_item_id = bank.as_bytes().to_vec();
+    request.state = AgentState::Used as i32;
+    let request = source.insert(request).unwrap();
+    let mut decision = AgentDecision::default();
+    decision.request_item_id = request.as_bytes().to_vec();
+    source.insert(decision).unwrap();
 
     let (file, exported) = source
         .export_encrypted(PASSPHRASE, &KdfParams::MINIMUM)
@@ -79,6 +92,7 @@ fn everything_comes_back_in_another_vault_with_its_links() {
     let imported = target.import_encrypted(&file, PASSPHRASE).unwrap();
     assert_eq!(imported, exported);
     let logins = target.list::<Password>().unwrap();
+    assert_eq!(logins.len(), 2, "the login and the note, and no record");
     let new_bank = logins
         .iter()
         .find_map(|(id, content)| match content {

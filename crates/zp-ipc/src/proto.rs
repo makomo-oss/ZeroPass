@@ -57,6 +57,28 @@ pub enum ItemKind {
     Passkey = 4,
 }
 
+/// Where a sign-in request of an AI agent stands (`docs/spec/broker.md` §5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum AgentState {
+    /// Not set.
+    Unspecified = 0,
+    /// Waiting for the user.
+    Pending = 1,
+    /// Approved; the password has not been filled yet.
+    Approved = 2,
+    /// The password was filled into the page.
+    Used = 3,
+    /// The user denied it.
+    Denied = 4,
+    /// Nobody answered in time, or the approval was not used in time.
+    Expired = 5,
+    /// The agent took it back.
+    Cancelled = 6,
+    /// The user took it back, or locked the vault.
+    Revoked = 7,
+}
+
 /// What a connected client is allowed to do (`docs/spec/ipc.md` §5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
 #[repr(i32)]
@@ -154,6 +176,12 @@ pub enum ErrorCode {
     /// The vault process of the Android app has no image host yet
     /// (`docs/spec/ipc.md` §14.2): attach one first.
     NotReady = 25,
+    /// The agent broker: another sign-in request waits for the user, or one
+    /// ended unapproved a moment ago (`docs/spec/broker.md` §5.2).
+    Busy = 26,
+    /// The agent broker: too many sign-in requests, or too many sites
+    /// listed, in the last hour (`docs/spec/broker.md` §5.2).
+    RateLimited = 27,
 }
 
 // ---------------------------------------------------------------------------
@@ -163,10 +191,11 @@ pub enum ErrorCode {
 /// One request from a client to the daemon.
 #[derive(Clone, PartialEq, Message)]
 pub struct Request {
-    /// The request. Tags 48–63 and 66–79 are reserved (`docs/spec/ipc.md` §4.3).
+    /// The request. Tags 52–63, 67–79 and 106–111 are reserved
+    /// (`docs/spec/ipc.md` §4.3).
     #[prost(
         oneof = "request::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 112, 113, 114"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 112, 113, 114"
     )]
     pub body: Option<request::Body>,
 }
@@ -349,6 +378,20 @@ pub mod request {
         /// Relay of the image host, uplink: a new image was stored, or not.
         #[prost(message, tag = "114")]
         ImageStored(super::ImageStored),
+        /// Agent broker: the logins that match an origin, without secrets
+        /// (`docs/spec/broker.md` §9).
+        #[prost(message, tag = "48")]
+        AgentLogins(super::AgentLogins),
+        /// Agent broker: asks the user to approve signing in to a site with
+        /// one of its logins.
+        #[prost(message, tag = "49")]
+        AgentRequestLogin(super::AgentRequestLogin),
+        /// Agent broker: where a sign-in request stands.
+        #[prost(message, tag = "50")]
+        AgentRequestStatus(super::AgentRequestStatus),
+        /// Agent broker: takes a sign-in request back.
+        #[prost(message, tag = "51")]
+        AgentCancel(super::AgentCancel),
     }
 }
 
@@ -979,7 +1022,7 @@ pub struct Response {
     /// The response.
     #[prost(
         oneof = "response::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34"
     )]
     pub body: Option<response::Body>,
 }
@@ -1092,6 +1135,12 @@ pub mod response {
         /// Relay of the image host, downlink: part of a new image to store.
         #[prost(message, tag = "32")]
         ImageChunk(super::ImageChunk),
+        /// Answer to `AgentLogins`.
+        #[prost(message, tag = "33")]
+        AgentLoginList(super::AgentLoginList),
+        /// Answer to the requests about one sign-in request of an AI agent.
+        #[prost(message, tag = "34")]
+        AgentRequestState(super::AgentRequestState),
     }
 }
 
@@ -1488,6 +1537,111 @@ pub struct LinkEnded {
     /// Why, if it did not simply close.
     #[prost(string, tag = "1")]
     pub reason: String,
+}
+
+// ---------------------------------------------------------------------------
+// Agent broker (`docs/spec/broker.md` §9)
+//
+// Nothing the agent broker can be answered holds a secret: these messages,
+// `HelloReply`, `StatusReply` and `Error` are all it gets.
+// ---------------------------------------------------------------------------
+
+/// Agent broker: the logins that match the origin an AI agent names.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentLogins {
+    /// The origin (`scheme://host[:port]`), or a URL whose origin counts.
+    #[prost(string, tag = "1")]
+    pub origin: String,
+}
+
+/// Answer to [`AgentLogins`]: the best matches first. No secrets.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentLoginList {
+    /// The origin, as the daemon reads it.
+    #[prost(string, tag = "1")]
+    pub origin: String,
+    /// The matching logins.
+    #[prost(message, repeated, tag = "2")]
+    pub logins: Vec<BridgeLogin>,
+}
+
+/// Agent broker: asks the user to approve signing in to `origin` with a
+/// login (`docs/spec/broker.md` §3.2).
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentRequestLogin {
+    /// The origin (`scheme://host[:port]`), or a URL whose origin counts.
+    #[prost(string, tag = "1")]
+    pub origin: String,
+    /// The login (16 bytes), or empty for the only login that matches.
+    #[prost(bytes = "vec", tag = "2")]
+    pub item_id: Vec<u8>,
+    /// The name the agent's MCP client gives itself.
+    #[prost(string, tag = "3")]
+    pub agent: String,
+}
+
+/// Agent broker: where a sign-in request stands, now.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentRequestStatus {
+    /// The request (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+}
+
+/// Agent broker: takes back a request that waits or is approved and unused.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentCancel {
+    /// The request (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+}
+
+/// A sign-in request of an AI agent, as it stands. No secrets.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentRequestState {
+    /// The request (16 bytes): the item of its record in the audit log.
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    /// See [`AgentState`].
+    #[prost(enumeration = "AgentState", tag = "2")]
+    pub state: i32,
+    /// The origin the agent may sign in to.
+    #[prost(string, tag = "3")]
+    pub origin: String,
+    /// The login (16 bytes).
+    #[prost(bytes = "vec", tag = "4")]
+    pub item_id: Vec<u8>,
+    /// The login's title when it was asked for.
+    #[prost(string, tag = "5")]
+    pub title: String,
+    /// The login's user name when it was asked for.
+    #[prost(string, tag = "6")]
+    pub username: String,
+    /// The name the agent's MCP client gives itself (not checked).
+    #[prost(string, tag = "7")]
+    pub agent: String,
+    /// When it was asked for, in milliseconds since the Unix epoch.
+    #[prost(uint64, tag = "8")]
+    pub requested_ms: u64,
+    /// When it was approved or denied, or 0.
+    #[prost(uint64, tag = "9")]
+    pub decided_ms: u64,
+    /// The device that approved or denied it (16 bytes), or empty.
+    #[prost(bytes = "vec", tag = "10")]
+    pub decided_by: Vec<u8>,
+    /// When it ended, or 0.
+    #[prost(uint64, tag = "11")]
+    pub ended_ms: u64,
+    /// The device whose daemon received it (16 bytes).
+    #[prost(bytes = "vec", tag = "12")]
+    pub device_id: Vec<u8>,
+    /// Milliseconds left to answer it (waiting) or to use it (approved).
+    #[prost(uint64, tag = "13")]
+    pub remaining_ms: u64,
+    /// Whether a user interface asked for the waiting requests a moment ago,
+    /// and so shows this one (`docs/spec/broker.md` §6.2).
+    #[prost(bool, tag = "14")]
+    pub approver: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -1921,5 +2075,31 @@ mod tests {
         // A request with only a field this version does not define (tag 120).
         let bytes = [0xC2, 0x07, 0x00];
         assert_eq!(Request::decode(bytes.as_slice()).unwrap().body, None);
+    }
+
+    #[test]
+    fn agent_broker_messages_round_trip() {
+        let request = Request {
+            body: Some(request::Body::AgentRequestLogin(AgentRequestLogin {
+                origin: "https://example.com".into(),
+                item_id: vec![5; 16],
+                agent: "claude-code 2.1.0".into(),
+            })),
+        };
+        let bytes = request.encode_to_vec();
+        assert_eq!(Request::decode(bytes.as_slice()).unwrap(), request);
+        let reply = Response {
+            body: Some(response::Body::AgentRequestState(AgentRequestState {
+                request_id: vec![1; 16],
+                state: AgentState::Approved as i32,
+                origin: "https://example.com".into(),
+                remaining_ms: 107_000,
+                approver: true,
+                ..AgentRequestState::default()
+            })),
+        };
+        let bytes = reply.encode_to_vec();
+        assert_eq!(Response::decode(bytes.as_slice()).unwrap(), reply);
+        assert_eq!(ErrorCode::try_from(27), Ok(ErrorCode::RateLimited));
     }
 }
