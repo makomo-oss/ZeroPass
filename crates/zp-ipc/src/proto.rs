@@ -191,11 +191,11 @@ pub enum ErrorCode {
 /// One request from a client to the daemon.
 #[derive(Clone, PartialEq, Message)]
 pub struct Request {
-    /// The request. Tags 54, 56–63, 67–79 and 107–111 are reserved
+    /// The request. Tags 56–63, 67–79 and 107–111 are reserved
     /// (`docs/spec/ipc.md` §4.3).
     #[prost(
         oneof = "request::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 106, 112, 113, 114"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 106, 112, 113, 114"
     )]
     pub body: Option<request::Body>,
 }
@@ -403,6 +403,10 @@ pub mod request {
         /// Approves or denies a sign-in request.
         #[prost(message, tag = "53")]
         AgentDecide(super::AgentDecide),
+        /// Ends a sign-in request that waits or is approved and unused, or
+        /// every one, at once.
+        #[prost(message, tag = "54")]
+        AgentRevoke(super::AgentRevoke),
         /// The audit log of the sign-in requests.
         #[prost(message, tag = "55")]
         AgentLog(super::AgentLog),
@@ -1691,6 +1695,17 @@ pub struct AgentDecide {
     /// the hardware key store unlocks; otherwise empty.
     #[prost(string, tag = "3")]
     pub master_password: String,
+}
+
+/// UI: ends a sign-in request at once (`docs/spec/broker.md` §8.3): one
+/// this device received is revoked here; one another device received gets
+/// a decision to revoke it, which that device follows when it syncs.
+/// Answered with `Done`.
+#[derive(Clone, PartialEq, Message)]
+pub struct AgentRevoke {
+    /// The request (16 bytes); empty for every request still open.
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
 }
 
 /// UI: the records of the sign-in requests of every device, the newest

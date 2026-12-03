@@ -12,6 +12,7 @@
     type Status,
     type Summary,
   } from "../api";
+  import AgentLog from "../components/AgentLog.svelte";
   import Codes from "../components/Codes.svelte";
   import Devices from "../components/Devices.svelte";
   import Generator from "../components/Generator.svelte";
@@ -37,7 +38,7 @@
     onchanged: () => void;
   } = $props();
 
-  type Section = "logins" | "notes" | "codes" | "passkeys" | "generator" | "devices" | "settings";
+  type Section = "logins" | "notes" | "codes" | "passkeys" | "generator" | "agents" | "devices" | "settings";
   let section = $state<Section>("logins");
   let all: Summary[] = $state([]);
   let query = $state("");
@@ -149,6 +150,7 @@
     { id: "codes", label: "One-time codes" },
     { id: "passkeys", label: "Passkeys" },
     { id: "generator", label: "Password generator" },
+    { id: "agents", label: "AI sign-ins" },
     { id: "devices", label: "Devices" },
     { id: "settings", label: "Settings" },
   ];
@@ -252,6 +254,8 @@
         <h2>Password generator</h2>
         <Generator />
       </div>
+    {:else if section === "agents"}
+      <AgentLog {onchanged} />
     {:else if section === "devices"}
       <Devices {onchanged} />
     {:else if section === "settings"}

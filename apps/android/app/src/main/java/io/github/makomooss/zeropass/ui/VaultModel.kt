@@ -646,6 +646,22 @@ class VaultModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Revokes an approval another device received, or every open request
+     * (`request` null), without confirming: it only takes something away. The
+     * decision is synced at once; that device follows when it arrives.
+     */
+    fun revokeAgent(request: AgentRequestInfo?) {
+        run("Revoking") {
+            vault().agentRevoke(request?.id ?: "")
+            update { it.copy(message = "Revoked. The device that received the request follows when it syncs with this phone.") }
+            withContext(Dispatchers.Main) {
+                loadAgents()
+                syncForAgents()
+            }
+        }
+    }
+
     // --- Settings -----------------------------------------------------------------
 
     fun createRecoveryKit(replace: Boolean = false) {

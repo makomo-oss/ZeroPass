@@ -464,7 +464,7 @@ AI エージェントのログイン要求（`broker.md`）。番号 48〜55 を
 | 51 | `AgentCancel` | Agent Broker | `AgentRequestState` | 要求を取り消す |
 | 52 | `AgentPending` | UI | `AgentRequestList`（応答 35） | この端末が受けた、待ち中と承認済みの要求。鍵を使わず、自動施錠の時計を進めない。尋ねた UI を「承認する人」として 3 秒覚える |
 | 53 | `AgentDecide` | UI | `AgentRequestState` | 承認（本人確認の後。Windows Hello、なければマスターパスワード）か拒否。ほかの端末の要求なら決定の記録を書く |
-| 54 | `AgentRevoke` | UI | `Done` | 1 件、またはすべてを取り消す |
+| 54 | `AgentRevoke` | UI | `Done` | 1 件、または（`request_id` が空なら）待ち中と承認済みのすべてを取り消す。ほかの端末の要求には決定の記録を書く |
 | 55 | `AgentLog` | UI | `AgentRequestList` | 監査ログ（金庫のアイテム） |
 
 - `BUSY`（26）: ほかの要求が利用者の答えを待っている、または前の要求が承認されずに終わってから 60 秒たっていない。`RATE_LIMITED`（27）: この 1 時間の要求、または一覧したサイトが上限に達した。

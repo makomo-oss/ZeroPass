@@ -717,4 +717,30 @@ fn the_phone_answers_a_sign_in_request_of_another_device() {
         ),
         Problem::InvalidInput
     );
+
+    // The user changes their mind: the approval is revoked, without being
+    // asked to confirm; revoking everything adds nothing more.
+    let prompts = store.prompts();
+    client.agent_revoke(request.clone()).unwrap();
+    client.agent_revoke(String::new()).unwrap();
+    assert_eq!(store.prompts(), prompts);
+    assert_eq!(
+        problem(client.agent_revoke("not hex".into()).unwrap_err()),
+        Problem::InvalidInput
+    );
+    drop(client);
+    let mut vault = Vault::open_image(&std::fs::read(&path).unwrap(), Clock::system()).unwrap();
+    vault.unlock_password(PHONE_PASSWORD).unwrap();
+    let verdicts: Vec<_> = vault
+        .list::<zp_crypto::Password>()
+        .unwrap()
+        .into_iter()
+        .filter_map(|(_, content)| match content {
+            zp_vault::model::Content::AgentDecision(decision) => Some(decision.verdict()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(verdicts.len(), 2);
+    assert!(verdicts.contains(&zp_vault::model::AgentVerdict::Approve));
+    assert!(verdicts.contains(&zp_vault::model::AgentVerdict::Revoke));
 }

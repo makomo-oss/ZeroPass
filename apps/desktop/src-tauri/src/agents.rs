@@ -299,6 +299,156 @@ pub(crate) async fn agent_outcome(
     .await
 }
 
+/// How long after it was made a request may still be open somewhere: two
+/// minutes to answer it, two more to use the approval (§5.2).
+const OPEN_FOR_MS: u64 = 4 * 60_000;
+
+/// One record of the audit log (§8.3), as the "AI sign-ins" screen shows it.
+/// No secret.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct AgentRecord {
+    id: String,
+    state: &'static str,
+    origin: String,
+    title: String,
+    username: String,
+    /// The name the agent gives itself: nobody checked it (§6.1).
+    agent: String,
+    requested_ms: u64,
+    /// The device that received the request, by its name.
+    requested_on: String,
+    /// Whether this device received it.
+    here: bool,
+    decided_ms: u64,
+    /// The device that approved or denied it, by its name; empty if none.
+    decided_by: String,
+    decided_here: bool,
+    ended_ms: u64,
+    remaining_ms: u64,
+    /// Whether it may still wait or be approved and unused, so that
+    /// revoking it may end something.
+    revocable: bool,
+}
+
+/// The names of the vault's devices, by identifier, and this device's.
+fn device_names(state: &AppState) -> (Vec<(Vec<u8>, String)>, Vec<u8>) {
+    let Ok(response::Body::Devices(devices)) = state.daemon.call_with(
+        Start::Never,
+        request::Body::ListDevices(proto::ListDevices {}),
+    ) else {
+        return (Vec::new(), state.agents.device());
+    };
+    let this_device = devices
+        .devices
+        .iter()
+        .find(|device| device.state == proto::DeviceState::ThisDevice as i32)
+        .map_or_else(|| state.agents.device(), |device| device.device_id.clone());
+    let names = devices
+        .devices
+        .into_iter()
+        .map(|device| (device.device_id, device.name))
+        .collect();
+    (names, this_device)
+}
+
+impl AgentRecord {
+    fn of(
+        record: &proto::AgentRequestState,
+        names: &[(Vec<u8>, String)],
+        this_device: &[u8],
+        now: u64,
+    ) -> Self {
+        let name = |device: &[u8]| {
+            if device.is_empty() {
+                return String::new();
+            }
+            names
+                .iter()
+                .find(|(id, _)| id.as_slice() == device)
+                .map_or_else(
+                    || hex(&device[..device.len().min(4)]),
+                    |(_, name)| name.clone(),
+                )
+        };
+        let mine = |device: &[u8]| !device.is_empty() && device == this_device;
+        let state = state_name(record.state);
+        let open_somewhere = now < record.requested_ms.saturating_add(OPEN_FOR_MS);
+        Self {
+            id: hex(&record.request_id),
+            state,
+            origin: record.origin.clone(),
+            title: record.title.clone(),
+            username: record.username.clone(),
+            agent: record.agent.clone(),
+            requested_ms: record.requested_ms,
+            requested_on: name(&record.device_id),
+            here: mine(&record.device_id),
+            decided_ms: record.decided_ms,
+            decided_by: name(&record.decided_by),
+            decided_here: mine(&record.decided_by),
+            ended_ms: record.ended_ms,
+            remaining_ms: record.remaining_ms,
+            revocable: matches!(state, "pending" | "approved")
+                && (record.remaining_ms > 0 || (!mine(&record.device_id) && open_somewhere)),
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The audit log (§8.3): the sign-in requests of every device of the vault,
+/// the newest first, at most `limit` (0 for all).
+#[tauri::command]
+pub(crate) async fn agent_log(app: AppHandle, limit: u32) -> CommandResult<Vec<AgentRecord>> {
+    blocking(app, move |state| {
+        let response::Body::AgentRequestList(list) = state
+            .daemon
+            .call(request::Body::AgentLog(proto::AgentLog { limit }))?
+        else {
+            return Err(unexpected());
+        };
+        let (names, this_device) = device_names(state);
+        let now = now_ms();
+        Ok(list
+            .requests
+            .iter()
+            .map(|record| AgentRecord::of(record, &names, &this_device, now))
+            .collect())
+    })
+    .await
+}
+
+/// Ends a request at once, or every one still open (`request_id` absent),
+/// without asking the user to confirm (§8.3). A request another device
+/// received ends when that device syncs.
+#[tauri::command]
+pub(crate) async fn agent_revoke(app: AppHandle, request_id: Option<String>) -> CommandResult<()> {
+    let id = match request_id {
+        Some(id) => parse_request(&id)?,
+        None => Vec::new(),
+    };
+    blocking(app, move |state| {
+        match state
+            .daemon
+            .call(request::Body::AgentRevoke(proto::AgentRevoke {
+                request_id: id,
+            }))? {
+            response::Body::Done(_) => {
+                state.agents.keep(ask(state));
+                Ok(())
+            }
+            _ => Err(unexpected()),
+        }
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,5 +503,51 @@ mod tests {
         ] {
             assert!(parse_request(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn the_audit_log_names_devices_and_tells_what_may_be_revoked() {
+        const NOW: u64 = 1_800_000_000_000;
+        let here = vec![1; 16];
+        let phone = vec![2; 16];
+        let names = vec![
+            (here.clone(), "Desk".to_owned()),
+            (phone.clone(), "Phone".to_owned()),
+        ];
+        let record = |state: AgentState, device: &[u8], remaining_ms: u64, age_ms: u64| {
+            AgentRecord::of(
+                &proto::AgentRequestState {
+                    request_id: vec![7; 16],
+                    state: state as i32,
+                    device_id: device.to_vec(),
+                    decided_by: phone.clone(),
+                    decided_ms: NOW - 1,
+                    requested_ms: NOW - age_ms,
+                    remaining_ms,
+                    ..proto::AgentRequestState::default()
+                },
+                &names,
+                &here,
+                NOW,
+            )
+        };
+        let shown = record(AgentState::Approved, &here, 60_000, 30_000);
+        assert_eq!((shown.requested_on.as_str(), shown.here), ("Desk", true));
+        assert_eq!(
+            (shown.decided_by.as_str(), shown.decided_here),
+            ("Phone", false)
+        );
+        assert!(shown.revocable);
+        // Ended, or run out here: nothing to revoke.
+        assert!(!record(AgentState::Used, &here, 0, 30_000).revocable);
+        assert!(!record(AgentState::Approved, &here, 0, 30_000).revocable);
+        // Another device's: open there until four minutes after it was made.
+        assert!(record(AgentState::Pending, &phone, 0, 200_000).revocable);
+        assert!(!record(AgentState::Pending, &phone, 0, OPEN_FOR_MS).revocable);
+        // A device the vault does not know, by the start of its identifier.
+        assert_eq!(
+            record(AgentState::Denied, &[0xab; 16], 0, 0).requested_on,
+            "abababab"
+        );
     }
 }

@@ -942,6 +942,26 @@ impl VaultClient {
         };
         Ok(agent_request_info(&state, &self.device_names()?))
     }
+
+    /// Ends a request that waits or is approved and unused, or every one
+    /// (`request_id` empty), without asking the user to confirm
+    /// (`docs/spec/broker.md` §8.3). A request another device received gets
+    /// a decision to revoke it, which that device follows when it syncs.
+    pub fn agent_revoke(&self, request_id: String) -> Result<(), ZpError> {
+        let request_id = if request_id.is_empty() {
+            Vec::new()
+        } else {
+            parse_hex::<16>(&request_id)
+                .ok_or_else(|| ZpError::new(Problem::InvalidInput, "malformed request identifier"))?
+                .to_vec()
+        };
+        match self.call(request::Body::AgentRevoke(proto::AgentRevoke {
+            request_id,
+        }))? {
+            response::Body::Done(_) => Ok(()),
+            _ => Err(unexpected()),
+        }
+    }
 }
 
 /// The names of the devices of the vault, by identifier; and which is this

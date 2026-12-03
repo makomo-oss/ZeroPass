@@ -7,7 +7,7 @@
 //! Nothing done for an agent counts as the user's activity: the vault is used
 //! quietly, and locks itself as if the agent were not there (§5.4).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use zp_crypto::{DomainId, ItemId, Password};
 use zp_ipc::proto::{self, ErrorCode, response};
@@ -150,14 +150,25 @@ fn deadline(record: &AgentRequest) -> Option<u64> {
     }
 }
 
-/// The first decision on each request among `items`, by the request's
-/// item.
-fn first_decisions(items: &[(ItemId, Content)]) -> HashMap<ItemId, AgentDecision> {
+/// Whether `decision` revokes its request.
+fn revokes(decision: &AgentDecision) -> bool {
+    decision.verdict() == AgentVerdict::Revoke
+}
+
+/// The first decision on each request among `items` that `wanted` takes,
+/// by the request's item.
+fn first_decisions(
+    items: &[(ItemId, Content)],
+    wanted: impl Fn(&AgentDecision) -> bool,
+) -> HashMap<ItemId, AgentDecision> {
     let mut first: HashMap<ItemId, AgentDecision> = HashMap::new();
     for (_, content) in items {
         let Content::AgentDecision(decision) = content else {
             continue;
         };
+        if !wanted(decision) {
+            continue;
+        }
         let Some(request) = ItemId::from_slice(&decision.request_item_id) else {
             continue;
         };
@@ -178,6 +189,8 @@ struct Recorded {
     record: AgentRequest,
     /// The first decision any device recorded on it (§8.2).
     decided: Option<AgentDecision>,
+    /// The first revocation of it (§8.3), which may follow the decision.
+    revoked: Option<AgentDecision>,
 }
 
 impl Recorded {
@@ -185,7 +198,8 @@ impl Recorded {
     fn read(vault: &mut Vault, id: &[u8]) -> Result<Self, proto::Error> {
         let id = convert::item_id(id).map_err(|_| unknown_request())?;
         let items = vault.list::<Password>().map_err(vault_error)?;
-        let decided = first_decisions(&items).remove(&id);
+        let decided = first_decisions(&items, |_| true).remove(&id);
+        let revoked = first_decisions(&items, revokes).remove(&id);
         let record = items
             .into_iter()
             .find_map(|(item, content)| match content {
@@ -197,6 +211,7 @@ impl Recorded {
             id,
             record,
             decided,
+            revoked,
         })
     }
 
@@ -211,7 +226,9 @@ impl Recorded {
     }
 
     /// What may be told of it. A decision that has not reached the device
-    /// that received the request yet shows as its decision.
+    /// that received the request yet shows as its decision: an approval as
+    /// an answer that device is still to follow, a denial or a revocation as
+    /// the end of the request, for it is over for the user either way.
     fn state(&self, now: u64) -> proto::AgentRequestState {
         let record = &self.record;
         let (decided_ms, decided_by) = match &self.decided {
@@ -220,9 +237,18 @@ impl Recorded {
             }
             _ => (record.decided_ms, record.decided_by.clone()),
         };
+        let pending = record.state() == AgentState::Pending;
+        let open = pending || record.state() == AgentState::Approved;
+        let (state, ended_ms) = match (&self.decided, &self.revoked) {
+            (Some(decision), _) if pending && decision.verdict() == AgentVerdict::Deny => {
+                (AgentState::Denied as i32, decision.decided_ms)
+            }
+            (_, Some(revocation)) if open => (AgentState::Revoked as i32, revocation.decided_ms),
+            _ => (record.state, record.ended_ms),
+        };
         proto::AgentRequestState {
             request_id: self.id.as_bytes().to_vec(),
-            state: record.state,
+            state,
             origin: record.origin.clone(),
             item_id: record.login_item_id.clone(),
             title: record.login_title.clone(),
@@ -231,7 +257,7 @@ impl Recorded {
             requested_ms: record.requested_ms,
             decided_ms,
             decided_by,
-            ended_ms: record.ended_ms,
+            ended_ms,
             device_id: record.device_id.clone(),
             remaining_ms: deadline(record).map_or(0, |deadline| deadline.saturating_sub(now)),
             approver: false,
@@ -554,7 +580,8 @@ impl Agents {
         let now = self.now();
         self.refresh(vault, now);
         let items = vault.list::<Password>().map_err(vault_error)?;
-        let mut decisions = first_decisions(&items);
+        let mut decisions = first_decisions(&items, |_| true);
+        let mut revocations = first_decisions(&items, revokes);
         let mut requests: Vec<proto::AgentRequestState> = items
             .into_iter()
             .filter_map(|(id, content)| match content {
@@ -568,6 +595,7 @@ impl Agents {
                         id,
                         record,
                         decided: decisions.remove(&id),
+                        revoked: revocations.remove(&id),
                     }
                     .state(now),
                 },
@@ -810,6 +838,115 @@ impl Agents {
         }
         self.write(vault);
         self.reply(index, now)
+    }
+
+    /// The user ends a request at once (§8.3), or every request still open
+    /// (`id` empty); nobody is asked to confirm. A request this daemon holds
+    /// is revoked here and now: the next `BridgeAgentFill` gets nothing.
+    /// One another device received gets a decision to revoke it (§8.2),
+    /// which that device follows when it syncs, if the request is still open
+    /// there. Revoking what already ended changes nothing.
+    pub(crate) fn revoke(&mut self, vault: &mut Vault, id: &[u8]) -> Reply {
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        let all = id.is_empty();
+        let wanted = if all {
+            None
+        } else {
+            Some(convert::item_id(id).map_err(|_| unknown_request())?)
+        };
+        let named = |item: ItemId| wanted.is_none_or(|wanted| wanted == item);
+
+        let mut held = false;
+        let mut waited = false;
+        let mut ended_here = 0;
+        for request in self.requests.iter_mut().filter(|request| named(request.id)) {
+            held = true;
+            match request.state() {
+                AgentState::Pending => {
+                    waited = true;
+                    ended_here += 1;
+                    request.end(AgentState::Revoked, now);
+                }
+                AgentState::Approved => {
+                    ended_here += 1;
+                    request.end(AgentState::Revoked, now);
+                }
+                _ => {}
+            }
+        }
+        if waited {
+            self.hold_off(now);
+        }
+        if ended_here > 0 {
+            // The user's doing.
+            self.store(vault, false);
+            log("the user revoked a sign-in request of an AI agent");
+        }
+        if held && !all {
+            return Ok(response::Body::Done(proto::Done {}));
+        }
+
+        // The requests of other devices, as the vault records them.
+        let device = vault.device_id().as_bytes().to_vec();
+        let items = vault.list::<Password>().map_err(vault_error)?;
+        let ended: HashSet<ItemId> = items
+            .iter()
+            .filter_map(|(_, content)| match content {
+                Content::AgentDecision(decision)
+                    if matches!(
+                        decision.verdict(),
+                        AgentVerdict::Deny | AgentVerdict::Revoke
+                    ) =>
+                {
+                    ItemId::from_slice(&decision.request_item_id)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut found = held;
+        let mut revoked = Vec::new();
+        for (item, content) in &items {
+            let Content::AgentRequest(record) = content else {
+                continue;
+            };
+            if !named(*item) {
+                continue;
+            }
+            found = true;
+            // Open there, as far as this device can tell: not ended, nobody
+            // denied or revoked it, and it may still wait or be approved by
+            // this device's clock.
+            let latest = record
+                .requested_ms
+                .saturating_add(ANSWER_MS)
+                .saturating_add(GRANT_MS);
+            let open = record.device_id != device
+                && matches!(record.state(), AgentState::Pending | AgentState::Approved)
+                && !ended.contains(item)
+                && now < latest;
+            if open {
+                revoked.push(*item);
+            }
+        }
+        if !found {
+            return Err(unknown_request());
+        }
+        for request in revoked {
+            vault
+                .insert(AgentDecision {
+                    request_item_id: request.as_bytes().to_vec(),
+                    verdict: AgentVerdict::Revoke as i32,
+                    decided_ms: now,
+                    device_id: device.clone(),
+                })
+                .map_err(vault_error)?;
+            log("the user revoked a sign-in request another device received");
+        }
+        Ok(response::Body::Done(proto::Done {}))
     }
 
     /// Ends every open request: the password domain is about to be locked.

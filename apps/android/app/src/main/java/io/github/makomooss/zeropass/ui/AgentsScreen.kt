@@ -78,9 +78,18 @@ fun AgentsScreen(model: VaultModel) {
         waiting.forEach { WaitingRequest(model, it, left(it), hardware) }
         val recent = requests.filter { it !in waiting }
         if (recent.isNotEmpty()) {
-            Text("Recent requests", style = MaterialTheme.typography.titleMedium)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Recent requests", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                if (recent.any { revocable(it, now) }) {
+                    TextButton(
+                        onClick = { model.revokeAgent(null) },
+                        enabled = state.busy == null,
+                        modifier = Modifier.testTag("agents-revoke-all"),
+                    ) { Text("Revoke all") }
+                }
+            }
             recent.forEach {
-                Record(it, left(it))
+                Record(it, left(it), revocable(it, now), enabled = state.busy == null) { model.revokeAgent(it) }
                 HorizontalDivider()
             }
         }
@@ -144,19 +153,44 @@ private fun Detail(label: String, value: @Composable () -> Unit) {
     }
 }
 
+/** How long after it was made a request may still be open: 2 minutes to answer, 2 to use the approval. */
+private const val OPEN_FOR_MS = 4 * 60_000L
+
+/**
+ * Whether revoking a request may still end something: it was approved (or
+ * answered here, which may be an approval) and its device may not have used
+ * it yet (docs/spec/broker.md §8.3).
+ */
+private fun revocable(request: AgentRequestInfo, now: Long): Boolean {
+    val answered = request.state == AgentState.APPROVED ||
+        (request.state == AgentState.PENDING && request.decidedMs != 0UL)
+    return answered && now < request.requestedMs.toLong() + OPEN_FOR_MS
+}
+
 /** One request of the audit log. */
 @Composable
-private fun Record(request: AgentRequestInfo, leftMs: Long) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("agent-record")) {
-        Text("${request.origin} · ${loginOf(request)}", style = MaterialTheme.typography.bodyMedium)
-        Text(
-            listOf(
-                outcome(request, leftMs),
-                "“${request.agent.ifEmpty { "(no name)" }}” on ${request.requestedOn}",
-                DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(request.requestedMs.toLong())),
-            ).joinToString(" · "),
-            style = MaterialTheme.typography.bodySmall,
-        )
+private fun Record(
+    request: AgentRequestInfo,
+    leftMs: Long,
+    revocable: Boolean,
+    enabled: Boolean,
+    onRevoke: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("agent-record"), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("${request.origin} · ${loginOf(request)}", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                listOf(
+                    outcome(request, leftMs),
+                    "“${request.agent.ifEmpty { "(no name)" }}” on ${request.requestedOn}",
+                    DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(request.requestedMs.toLong())),
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        if (revocable) {
+            TextButton(onClick = onRevoke, enabled = enabled, modifier = Modifier.testTag("agent-revoke")) { Text("Revoke") }
+        }
     }
 }
 
