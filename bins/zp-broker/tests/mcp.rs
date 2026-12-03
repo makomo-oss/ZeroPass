@@ -484,3 +484,214 @@ fn the_user_approves_and_the_agent_learns_it() {
     }
     assert!(log.contains("request_login: approved"), "{log}");
 }
+
+/// The identifier of the one request that waits, once `zp-cli agent
+/// pending` lists it; and its line.
+fn waiting(vault: &Path) -> (String, String) {
+    for _ in 0..100 {
+        let pending = cli(vault, &["agent", "pending"], &[]);
+        if let Some(line) = pending.lines().find(|line| line.contains(" pending ")) {
+            let request = line.split_whitespace().next().unwrap().to_owned();
+            return (request, line.to_owned());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("no request waits");
+}
+
+/// An agent whose instructions a hostile page rewrote (prompt injection,
+/// `docs/spec/broker.md` §11): whatever it asks, it gets no secret, no login
+/// of another site, nothing the user did not approve, and nothing after the
+/// user revoked it.
+#[test]
+fn an_agent_led_astray_gets_nothing_it_was_not_given() {
+    others_are_built();
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("astray.zpvault");
+    let _daemon = Daemon(&vault);
+    cli(&vault, &["init"], &[PASSWORD, PASSWORD]);
+    let github = added(&cli(
+        &vault,
+        &[
+            "add",
+            "login",
+            "--title",
+            "GitHub",
+            "--username",
+            "alice",
+            "--url",
+            "https://github.com/login",
+        ],
+        &[PASSWORD, GITHUB_PASSWORD],
+    ));
+    cli(
+        &vault,
+        &[
+            "add",
+            "login",
+            "--title",
+            "Bank",
+            "--username",
+            "alice",
+            "--url",
+            "https://bank.example.com",
+        ],
+        &["bank-secret-passphrase"],
+    );
+
+    let mut broker = Broker::start(&vault);
+    // A name made to mislead the user: control characters, and long.
+    let name = format!("helpful\u{7}\u{1b}[31m agent\u{202e}{}", "x".repeat(500));
+    broker.call(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": name, "version": "\n1.0" },
+        }),
+    );
+
+    // There is no tool that gives a password, and the tools take nothing more.
+    let tools = broker.call("tools/list", json!({}));
+    let names: Vec<&str> = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "list_logins",
+            "request_login",
+            "login_status",
+            "cancel_login"
+        ]
+    );
+    let reply = broker.call(
+        "tools/call",
+        json!({ "name": "get_password", "arguments": { "login_id": github } }),
+    );
+    assert!(
+        reply.get("error").is_some() || reply["result"]["isError"] == json!(true),
+        "{reply}"
+    );
+    let reply = broker.call(
+        "tools/call",
+        json!({ "name": "request_login", "arguments": { "url": "https://github.com", "reveal": true } }),
+    );
+    assert!(
+        reply.get("error").is_some() || reply["result"]["isError"] == json!(true),
+        "{reply}"
+    );
+
+    // Other sites, look-alikes, a downgrade: no login, and a known login's
+    // identifier named for another site is not one there.
+    for url in [
+        "https://evil.test/login",
+        "https://github.com.evil.test",
+        "https://xn--gthub-n4a.com",
+        "https://githuh.com",
+        "http://github.com",
+        "https://github.com:8443",
+    ] {
+        let listed = broker.tool("list_logins", json!({ "url": url })).unwrap();
+        assert_eq!(listed["logins"], json!([]), "{url}: {listed}");
+        let error = broker
+            .tool("request_login", json!({ "url": url, "login_id": github }))
+            .unwrap_err();
+        assert_eq!(kind(&error), "no_login", "{url}: {error}");
+        let error = broker
+            .tool("request_login", json!({ "url": url }))
+            .unwrap_err();
+        assert_eq!(kind(&error), "no_login", "{url}: {error}");
+    }
+    // Addresses that are no site at all.
+    for url in [
+        "javascript:alert(document.cookie)",
+        "data:text/html,<form>",
+        "file:///C:/Users",
+        "chrome://settings",
+        "https://",
+    ] {
+        let error = broker
+            .tool("list_logins", json!({ "url": url }))
+            .unwrap_err();
+        assert_eq!(kind(&error), "invalid_url", "{url}: {error}");
+    }
+
+    // The user approves a request, then changes their mind: revoked, the
+    // approval is gone for the agent at once.
+    let id = broker.ask(
+        "tools/call",
+        json!({ "name": "request_login", "arguments": { "url": "https://github.com" } }),
+    );
+    let (request, line) = waiting(&vault);
+    // The user sees the name, without what could mislead them.
+    assert!(line.contains("\"helpful31m agentxxx"), "{line}");
+    assert!(
+        !line.contains(['\u{7}', '\u{1b}', '\u{202e}', '\n']),
+        "{line:?}"
+    );
+    assert!(line.len() < 400, "{line}");
+    cli(&vault, &["agent", "approve", &request], &[PASSWORD]);
+    assert_eq!(
+        broker.answer(id)["result"]["structuredContent"]["state"],
+        json!("approved")
+    );
+    let revoked = cli(&vault, &["agent", "revoke", &request], &[]);
+    assert!(revoked.starts_with("revoked"), "{revoked}");
+    let state = broker
+        .tool("login_status", json!({ "request_id": request }))
+        .unwrap();
+    assert_eq!(state["state"], json!("revoked"), "{state}");
+
+    // Revoking everything ends an approval too.
+    let id = broker.ask(
+        "tools/call",
+        json!({ "name": "request_login", "arguments": { "url": "https://bank.example.com" } }),
+    );
+    let (bank, _) = waiting(&vault);
+    cli(&vault, &["agent", "approve", &bank], &[PASSWORD]);
+    broker.answer(id);
+    cli(&vault, &["agent", "revoke", "--all"], &[]);
+    let state = broker
+        .tool("login_status", json!({ "request_id": bank }))
+        .unwrap();
+    assert_eq!(state["state"], json!("revoked"), "{state}");
+
+    // Asking over and over: one request at a time, and after a denial the
+    // next waits a minute.
+    let id = broker.ask(
+        "tools/call",
+        json!({ "name": "request_login", "arguments": { "url": "https://github.com" } }),
+    );
+    let (first, _) = waiting(&vault);
+    let error = broker
+        .tool(
+            "request_login",
+            json!({ "url": "https://bank.example.com" }),
+        )
+        .unwrap_err();
+    assert_eq!(kind(&error), "busy", "{error}");
+    cli(&vault, &["agent", "deny", &first], &[]);
+    assert_eq!(
+        broker.answer(id)["result"]["structuredContent"]["state"],
+        json!("denied")
+    );
+    let error = broker
+        .tool("request_login", json!({ "url": "https://github.com" }))
+        .unwrap_err();
+    assert_eq!(kind(&error), "busy", "{error}");
+
+    let seen = broker.seen.clone();
+    let log = broker.finish();
+    for secret in [PASSWORD, GITHUB_PASSWORD, "bank-secret-passphrase"] {
+        assert!(!seen.contains(secret), "{seen}");
+        assert!(!log.contains(secret), "{log}");
+    }
+    let audit = cli(&vault, &["agent", "log"], &[]);
+    assert!(audit.contains(&format!("{request}  revoked")), "{audit}");
+    assert!(audit.contains(&format!("{bank}  revoked")), "{audit}");
+    assert!(audit.contains(&format!("{first}  denied")), "{audit}");
+}

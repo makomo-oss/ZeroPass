@@ -326,7 +326,62 @@ export const agents = {
     invoke<AgentRequest>("agent_decide", { requestId, approve, password: password ?? null }),
   /** How a request ended, if the audit log can be read (unlocked). */
   outcome: (requestId: string) => invoke<AgentRequest | null>("agent_outcome", { requestId }),
+  /** The audit log: every device's requests, the newest first; `limit` 0 for all. */
+  log: (limit: number) => invoke<AgentRecord[]>("agent_log", { limit }),
+  /**
+   * Ends a request at once, or every one still open (no `requestId`). One
+   * another device received ends when that device syncs.
+   */
+  revoke: (requestId?: string) => invoke<void>("agent_revoke", { requestId: requestId ?? null }),
 };
+
+/** A record of the audit log of sign-in requests: no secret in it. */
+export interface AgentRecord {
+  id: string;
+  state: AgentState;
+  origin: string;
+  title: string;
+  username: string;
+  /** The name the agent gives itself: nobody checked it. */
+  agent: string;
+  requested_ms: number;
+  /** The device that received it, by name. */
+  requested_on: string;
+  /** Whether this device received it. */
+  here: boolean;
+  decided_ms: number;
+  /** The device that approved or denied it, by name; empty if none. */
+  decided_by: string;
+  decided_here: boolean;
+  ended_ms: number;
+  remaining_ms: number;
+  /** Whether it may still wait or be approved and unused. */
+  revocable: boolean;
+}
+
+/** How a record of the audit log stands, in a few words. */
+export function agentOutcome(record: AgentRecord): string {
+  const by = record.decided_here ? " here" : record.decided_by ? ` on ${record.decided_by}` : "";
+  switch (record.state) {
+    case "pending":
+      if (record.decided_ms !== 0 && !record.here) return `Answered${by}; ${record.requested_on} follows when it syncs`;
+      return record.remaining_ms > 0 ? "Waits for an answer" : "Not answered in time";
+    case "approved":
+      return `Approved${by}, not used yet`;
+    case "used":
+      return `Approved${by}, used`;
+    case "denied":
+      return `Denied${by}`;
+    case "expired":
+      return record.decided_ms !== 0 ? `Approved${by}, not used in time` : "Not answered in time";
+    case "cancelled":
+      return "Cancelled by the agent";
+    case "revoked":
+      return "Revoked";
+    default:
+      return "Unknown";
+  }
+}
 
 /** `m:ss`, rounded up. */
 export function minutesLeft(ms: number): string {

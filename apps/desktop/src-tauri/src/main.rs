@@ -191,6 +191,8 @@ fn main() {
             agents::agent_requests,
             agents::agent_decide,
             agents::agent_outcome,
+            agents::agent_log,
+            agents::agent_revoke,
         ])
         .setup(|app| {
             let config = app

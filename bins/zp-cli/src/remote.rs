@@ -671,6 +671,22 @@ impl Remote {
             }
             AgentAction::Approve { request } => self.agent_decide(&request, true, out)?,
             AgentAction::Deny { request } => self.agent_decide(&request, false, out)?,
+            AgentAction::Revoke { request, all } => {
+                let request_id = match (request, all) {
+                    (Some(request), false) => parse_id(&request)?.as_bytes().to_vec(),
+                    _ => Vec::new(),
+                };
+                self.ensure_unlocked(DomainId::Password)?;
+                match self.call(request::Body::AgentRevoke(proto::AgentRevoke {
+                    request_id,
+                }))? {
+                    response::Body::Done(_) => writeln!(
+                        out,
+                        "revoked: a request another device received ends when that device syncs with this one"
+                    )?,
+                    _ => return Err(unexpected()),
+                }
+            }
             AgentAction::Log { limit } => {
                 self.ensure_unlocked(DomainId::Password)?;
                 let requests =

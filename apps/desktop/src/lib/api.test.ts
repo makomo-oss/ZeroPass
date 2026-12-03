@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { domainState, errorMessage, isCommandError, minutesLeft, type Status } from "./api";
+import {
+  agentOutcome,
+  domainState,
+  errorMessage,
+  isCommandError,
+  minutesLeft,
+  type AgentRecord,
+  type Status,
+} from "./api";
 
 describe("errors", () => {
   it("recognises what a command throws", () => {
@@ -44,5 +52,46 @@ describe("time left", () => {
     expect(minutesLeft(1)).toBe("0:01");
     expect(minutesLeft(0)).toBe("0:00");
     expect(minutesLeft(-5)).toBe("0:00");
+  });
+});
+
+describe("the audit log of AI sign-ins", () => {
+  const record = (fields: Partial<AgentRecord>): AgentRecord => ({
+    id: "00".repeat(16),
+    state: "pending",
+    origin: "https://github.com",
+    title: "GitHub",
+    username: "alice",
+    agent: "claude-code 2.1.0",
+    requested_ms: 1,
+    requested_on: "Desk",
+    here: true,
+    decided_ms: 0,
+    decided_by: "",
+    decided_here: false,
+    ended_ms: 0,
+    remaining_ms: 0,
+    revocable: false,
+    ...fields,
+  });
+
+  it("tells how each request stands, and who decided", () => {
+    expect(agentOutcome(record({ remaining_ms: 5000 }))).toBe("Waits for an answer");
+    expect(agentOutcome(record({}))).toBe("Not answered in time");
+    expect(agentOutcome(record({ state: "approved", decided_ms: 2, decided_here: true, decided_by: "Desk" }))).toBe(
+      "Approved here, not used yet",
+    );
+    expect(agentOutcome(record({ state: "used", decided_ms: 2, decided_by: "Phone" }))).toBe("Approved on Phone, used");
+    expect(agentOutcome(record({ state: "expired", decided_ms: 2, decided_by: "Phone" }))).toBe(
+      "Approved on Phone, not used in time",
+    );
+    expect(agentOutcome(record({ state: "expired" }))).toBe("Not answered in time");
+    expect(agentOutcome(record({ state: "denied", decided_ms: 2, decided_here: true }))).toBe("Denied here");
+    expect(agentOutcome(record({ state: "cancelled" }))).toBe("Cancelled by the agent");
+    expect(agentOutcome(record({ state: "revoked" }))).toBe("Revoked");
+    // Another device's request, answered here: that device follows on sync.
+    expect(
+      agentOutcome(record({ here: false, requested_on: "Phone", decided_ms: 2, decided_here: true, decided_by: "Desk" })),
+    ).toBe("Answered here; Phone follows when it syncs");
   });
 });

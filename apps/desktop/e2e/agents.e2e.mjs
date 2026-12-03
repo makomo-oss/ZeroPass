@@ -203,8 +203,26 @@ try {
   await step("an approved request is not asked about again", async () => {
     await sleep(2500);
     expect((await dialog.count()) === 0, "the approval screen opened again");
-    const state = await broker.result(broker.tool("cancel_login", { request_id: requestId }));
-    expect(state.state === "cancelled", JSON.stringify(state));
+  });
+
+  await step("the AI sign-ins screen shows the approval, and revoking it ends it at once", async () => {
+    await page.getByRole("button", { name: /^AI sign-ins/ }).click();
+    const record = page.locator(`[data-testid=agent-record][data-request="${requestId}"]`);
+    await record.waitFor();
+    const text = await record.innerText();
+    for (const expected of ["https://github.com", "GitHub · alice", "e2e-agent 1.0", "Approved here, not used yet"]) {
+      expect(text.includes(expected), `the record lacks ${JSON.stringify(expected)}:
+${text}`);
+    }
+    await shot("agent-log");
+    await record.getByRole("button", { name: "Revoke" }).click();
+    await record.getByText("Revoked", { exact: true }).waitFor();
+    await page.getByText("Revoked.", { exact: true }).waitFor();
+    expect((await record.getByRole("button", { name: "Revoke" }).count()) === 0, "a revoked request can be revoked");
+    expect(await page.getByTestId("revoke-all").isDisabled(), "Revoke all is offered with nothing open");
+    const state = await broker.result(broker.tool("login_status", { request_id: requestId }));
+    expect(state.state === "revoked", JSON.stringify(state));
+    expect(!(await page.content()).includes(GITHUB_PASSWORD), "the password is in the page");
   });
 
   await step("a request the agent takes back closes the screen with the reason", async () => {
@@ -245,7 +263,7 @@ try {
       expect(!broker.log.includes(secret), "a secret is in the broker's log");
     }
     const log = cli(["agent", "log"]);
-    for (const expected of [" denied ", " cancelled "]) {
+    for (const expected of [" denied ", " cancelled ", " revoked "]) {
       expect(log.includes(expected), `the audit log lacks ${expected.trim()}:\n${log}`);
     }
   });

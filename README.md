@@ -36,6 +36,8 @@ or, for clients configured with JSON:
 
 The browser the agent drives needs the ZeroPass extension. Do not let the agent run JavaScript in that browser's pages or reach its DevTools, and lock your vault before giving an agent a shell: either way it could read what ZeroPass fills in or keeps.
 
+Every request is recorded. To see them, and to end one that waits or was approved and not used yet, open **AI sign-ins** in the desktop application (or **Devices → AI sign-in requests** on a paired phone), or run `zp-cli agent log` and `zp-cli agent revoke <ID>` (`--all` for every open request). Locking the vault ends them too.
+
 ## License
 
 ZeroPass is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3, as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.

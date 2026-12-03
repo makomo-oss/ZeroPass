@@ -875,10 +875,12 @@ fn the_audit_log_tells_every_device_newest_first() {
         ("Example", "dave")
     );
     assert_eq!(log[0].device_id, f.this_device());
-    // The other device's, with the decision made here.
-    assert_eq!(log[1].state(), proto::AgentState::Pending);
+    // The other device's, with the decision made here: denied, it is over
+    // for the user before that device learns it.
+    assert_eq!(log[1].state(), proto::AgentState::Denied);
     assert_eq!(log[1].decided_by, f.this_device());
     assert_eq!(log[1].decided_ms, START);
+    assert_eq!(log[1].ended_ms, START);
     assert_eq!(log[1].device_id, PHONE);
 
     assert_eq!(f.log(1).len(), 1);
@@ -1070,4 +1072,161 @@ fn filling_for_an_agent_does_not_keep_the_vault_unlocked() {
     assert!(f.vault.is_unlocked(DomainId::Password));
     f.advance(1);
     assert!(!f.vault.is_unlocked(DomainId::Password));
+}
+
+impl Fixture {
+    fn revoke(&mut self, id: &[u8]) -> Result<(), proto::Error> {
+        match self.agents.revoke(&mut self.vault, id)? {
+            response::Body::Done(_) => Ok(()),
+            _ => panic!("not done"),
+        }
+    }
+}
+
+#[test]
+fn revoking_ends_a_request_at_once() {
+    // An approved request: the next fill gets nothing; nothing is held off.
+    let mut f = Fixture::new();
+    let id = f.approved(EXAMPLE, None);
+    f.revoke(&id).unwrap();
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+    let state = f.status(&id).unwrap();
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+    assert_eq!(state.ended_ms, f.time());
+    assert_eq!(f.record(&id).state(), AgentState::Revoked);
+    f.request(EXAMPLE, None).unwrap();
+
+    // A waiting request: the next one waits a minute, as after a denial.
+    let mut f = Fixture::new();
+    let id = f.request(EXAMPLE, None).unwrap().request_id;
+    f.revoke(&id).unwrap();
+    assert_eq!(f.status(&id).unwrap().state(), proto::AgentState::Revoked);
+    assert!(f.pending().is_empty());
+    assert_eq!(code(f.request(EXAMPLE, None).unwrap_err()), ErrorCode::Busy);
+    f.advance(COOL_DOWN_MS);
+    f.request(EXAMPLE, None).unwrap();
+
+    // What ended stays as it ended.
+    let mut f = Fixture::new();
+    let id = f.approved(EXAMPLE, None);
+    f.fill(EXAMPLE, "", true).unwrap();
+    f.revoke(&id).unwrap();
+    assert_eq!(f.status(&id).unwrap().state(), proto::AgentState::Used);
+    assert!(f.decisions().is_empty());
+
+    // An identifier no request has.
+    let example = f.example.as_bytes().to_vec();
+    assert_eq!(
+        code(f.revoke(&example).unwrap_err()),
+        ErrorCode::ItemNotFound
+    );
+    assert_eq!(
+        code(f.revoke(&[1, 2, 3]).unwrap_err()),
+        ErrorCode::ItemNotFound
+    );
+}
+
+#[test]
+fn a_request_another_device_received_is_revoked_with_a_decision() {
+    let mut f = Fixture::new();
+    let theirs = f.received_by(&PHONE, START);
+    f.advance(10_000);
+    f.revoke(theirs.as_bytes()).unwrap();
+    let decisions = f.decisions();
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].request_item_id, theirs.as_bytes());
+    assert_eq!(decisions[0].verdict(), AgentVerdict::Revoke);
+    assert_eq!(decisions[0].device_id, f.this_device());
+    // The log tells it revoked, before that device learns it.
+    let told = |f: &mut Fixture, id: &ItemId| {
+        f.log(0)
+            .into_iter()
+            .find(|state| state.request_id == id.as_bytes())
+            .unwrap()
+    };
+    let state = told(&mut f, &theirs);
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+    assert_eq!(state.ended_ms, f.time());
+    // So is one approved here, then revoked.
+    let approved = f.received_by(&PHONE, f.time());
+    f.decide(approved.as_bytes(), true, true).unwrap();
+    assert_eq!(told(&mut f, &approved).state(), proto::AgentState::Pending);
+    f.revoke(approved.as_bytes()).unwrap();
+    let state = told(&mut f, &approved);
+    assert_eq!(state.state(), proto::AgentState::Revoked);
+    assert_eq!(state.decided_by, f.this_device());
+    assert_eq!(f.decisions().len(), 3);
+    // Revoked once is enough; nor is a denied one revoked.
+    f.revoke(theirs.as_bytes()).unwrap();
+    let denied = f.received_by(&PHONE, f.time());
+    f.decide(denied.as_bytes(), false, false).unwrap();
+    f.revoke(denied.as_bytes()).unwrap();
+    assert_eq!(f.decisions().len(), 4);
+    assert_eq!(told(&mut f, &denied).state(), proto::AgentState::Denied);
+    // Too old to be open, by this device's clock.
+    let old = f.received_by(&PHONE, f.time() - ANSWER_MS - GRANT_MS);
+    f.revoke(old.as_bytes()).unwrap();
+    assert_eq!(f.decisions().len(), 4);
+}
+
+#[test]
+fn revoking_everything_ends_what_is_open_on_every_device() {
+    let mut f = Fixture::new();
+    f.keep_unlocked();
+    // Here: one used, one approved.
+    let used = f.approved(EXAMPLE, None);
+    f.fill(EXAMPLE, "", true).unwrap();
+    let approved = f.approved("https://github.com", Some(f.github_alice));
+    // Elsewhere: one waiting, one approved there, one ended there.
+    let waiting = f.received_by(&PHONE, f.time());
+    let mut record = f.record(waiting.as_bytes());
+    record.state = AgentState::Approved as i32;
+    record.decided_ms = f.time();
+    let approved_there = f.vault.insert(record.clone()).unwrap();
+    record.state = AgentState::Used as i32;
+    let used_there = f.vault.insert(record).unwrap();
+
+    f.revoke(&[]).unwrap();
+    assert_eq!(
+        f.status(&approved).unwrap().state(),
+        proto::AgentState::Revoked
+    );
+    assert_eq!(f.status(&used).unwrap().state(), proto::AgentState::Used);
+    assert_eq!(f.fill("https://github.com", "", true), None);
+    let mut revoked: Vec<Vec<u8>> = f
+        .decisions()
+        .into_iter()
+        .filter(|decision| decision.verdict() == AgentVerdict::Revoke)
+        .map(|decision| decision.request_item_id.clone())
+        .collect();
+    revoked.sort();
+    let mut expected = vec![
+        waiting.as_bytes().to_vec(),
+        approved_there.as_bytes().to_vec(),
+    ];
+    expected.sort();
+    assert_eq!(revoked, expected);
+    assert!(!revoked.contains(&used_there.as_bytes().to_vec()));
+    // Nothing open: revoking everything again changes nothing.
+    f.revoke(&[]).unwrap();
+    assert_eq!(f.decisions().len(), 2);
+}
+
+#[test]
+fn the_device_that_received_a_request_follows_its_revocation() {
+    let mut f = Fixture::new();
+    let id = f.approved(EXAMPLE, None);
+    let item = convert::item_id(&id).unwrap();
+    let decision = f.decision(&id, AgentVerdict::Revoke, &PHONE);
+    f.agents.synced(&mut f.vault, &[decision]);
+    assert_eq!(f.status(&id).unwrap().state(), proto::AgentState::Revoked);
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+    assert_eq!(f.record(item.as_bytes()).state(), AgentState::Revoked);
+}
+
+#[test]
+fn revoking_needs_the_vault_unlocked() {
+    let mut f = Fixture::new();
+    f.vault.lock(DomainId::Password);
+    assert_eq!(code(f.revoke(&[]).unwrap_err()), ErrorCode::Locked);
 }

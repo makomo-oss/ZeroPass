@@ -260,6 +260,17 @@ enum AgentAction {
         /// The request identifier (32 hex digits), as `pending` shows it.
         request: String,
     },
+    /// End a request that waits or is approved and unused, at once. A
+    /// request another device received ends when that device syncs.
+    Revoke {
+        /// The request identifier (32 hex digits), as `pending` or `log`
+        /// shows it.
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        request: Option<String>,
+        /// Every request still open, on every device.
+        #[arg(long)]
+        all: bool,
+    },
     /// Show the sign-in requests of every device of the vault, the newest
     /// first.
     Log {

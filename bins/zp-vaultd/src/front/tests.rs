@@ -1251,6 +1251,15 @@ fn the_agent_broker_gets_logins_without_secrets_and_asks_the_user() {
         }),
         request::Body::ExportVault(proto::ExportVault::default()),
         request::Body::Shutdown(proto::Shutdown {}),
+        // Nor fill a page itself, nor end what the user approved.
+        request::Body::BridgeAgentFill(proto::BridgeAgentFill {
+            origin: "https://example.com".into(),
+            top_origin: String::new(),
+            password: true,
+        }),
+        request::Body::AgentRevoke(proto::AgentRevoke {
+            request_id: Vec::new(),
+        }),
     ] {
         let error = fixture.call_as(Role::Broker, request).err().unwrap();
         assert_eq!(error.code, ErrorCode::Denied as i32);
@@ -1447,6 +1456,9 @@ fn approving_asks_for_windows_hello_every_time() {
             agent_decide(&third.request_id, true, ""),
             request::Body::AgentPending(proto::AgentPending {}),
             request::Body::AgentLog(proto::AgentLog { limit: 0 }),
+            request::Body::AgentRevoke(proto::AgentRevoke {
+                request_id: third.request_id.clone(),
+            }),
         ] {
             let error = fixture.call_as(role, request).err().unwrap();
             assert_eq!(error.code, ErrorCode::Denied as i32, "{role:?}");

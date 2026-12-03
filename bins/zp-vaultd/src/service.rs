@@ -1051,6 +1051,10 @@ impl Service {
                 let (vault, agents) = self.vault_and_agents(state)?;
                 agents.audit_log(vault, request.limit)
             }
+            Body::AgentRevoke(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.revoke(vault, &request.request_id)
+            }
             Body::SyncApply(request) => {
                 let (vault, agents) = self.vault_and_agents(state)?;
                 let (reply, written) = crate::sync::apply(vault, &request)?;
