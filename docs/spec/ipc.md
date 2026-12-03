@@ -1,8 +1,8 @@
 # ZeroPass ローカル IPC 仕様（ipc.md）
 
 - 版: 0.1（ドラフト）
-- 関連: [ADR-0004](../adr/0004-process-architecture.md)、[ADR-0007](../adr/0007-domain-processes-and-key-agent.md)、[ADR-0012](../adr/0012-android-vault-process.md)、[脅威モデル](../threat-model.md) §4（境界 B1・B4・B7）、§6
-- 実装: `crates/zp-ipc`、`bins/zp-vaultd`、`bins/zp-keyagent`、Android の金庫プロセス（§14、`crates/zp-ffi`）
+- 関連: [ADR-0004](../adr/0004-process-architecture.md)、[ADR-0007](../adr/0007-domain-processes-and-key-agent.md)、[ADR-0012](../adr/0012-android-vault-process.md)、[ADR-0014](../adr/0014-agent-requests-in-the-vault.md)、[脅威モデル](../threat-model.md) §4（境界 B1・B4・B7）、§6
+- 実装: `crates/zp-ipc`、`bins/zp-vaultd`、`bins/zp-keyagent`、Android の金庫プロセス（§14、`crates/zp-ffi`）、Agent Broker の要求（§15、`bins/zp-broker`）
 
 金庫デーモン `zp-vaultd`（第 1 層）と、同じ端末で動くクライアント（`zp-cli`、デスクトップ UI、`zp-nmh`、`zp-broker`、`zp-syncd`）のあいだの通信を定める。金庫鍵と金庫ファイルを扱うのは vaultd だけで、クライアントはこの IPC を通じて操作を頼む。
 
@@ -153,19 +153,19 @@ Protocol Buffers で定義する。定義の正本は `crates/zp-ipc/src/proto.r
 
 | 番号 | 用途 | 定義するタスク |
 |---|---|---|
-| 48〜63 | 承認要求（Agent Broker の一時許可） | P7-01 |
+| 56〜63 | Agent Broker の今後の要求 | — |
 | 67〜79 | パスキーと鍵の今後の要求 | — |
-| 106〜111 | 拡張ブリッジの今後の要求 | — |
+| 107〜111 | 拡張ブリッジの今後の要求 | — |
 
-使用中の番号: 要求 1〜19（§4.2）、32〜39（§10）、40〜46（§11）、64〜65（`passkey.md` §9）、66（§4.2）、80〜83（§12）、96〜97（§13）、100〜105（`extension.md` §4）、112〜114（§14）。応答 1〜18、19〜22（§12）、23（§13）、24〜26（`extension.md` §4）、27〜28（`export.md`）、29〜31（`passkey.md` §9）、32（§14）。エラーコードの 25（`NOT_READY`）は §14。
+使用中の番号: 要求 1〜19（§4.2）、32〜39（§10）、40〜46（§11）、48〜55（§15）、64〜65（`passkey.md` §9）、66（§4.2）、80〜83（§12）、96〜97（§13）、100〜106（`extension.md` §4・§12）、112〜114（§14）。応答 1〜18、19〜22（§12）、23（§13）、24〜26（`extension.md` §4）、27〜28（`export.md`）、29〜31（`passkey.md` §9）、32（§14）、33〜35（§15）。エラーコードの 25（`NOT_READY`）は §14、26（`BUSY`）・27（`RATE_LIMITED`）は §15。
 
 ## 5. 役割
 
 | 役割 | この版で呼べる要求 |
 |---|---|
 | UI | すべて |
-| 拡張ブリッジ | `Hello`、`Status`、`BridgeFind`・`BridgeFill`・`BridgeTotp`・`BridgeSave`・`BridgeUpdate`・`BridgeCompare`（`extension.md` §4。ページのオリジンに一致したログインを 1 件ずつ。一覧・項目の取得・解錠はできない）、`PasskeyCreate`・`PasskeyGet`（`passkey.md` §9。そのページの RP のパスキーだけ） |
-| Agent Broker | `Hello`、`Status`（残りは P7-01 で定める） |
+| 拡張ブリッジ | `Hello`、`Status`、`BridgeFind`・`BridgeFill`・`BridgeTotp`・`BridgeSave`・`BridgeUpdate`・`BridgeCompare`（`extension.md` §4。ページのオリジンに一致したログインを 1 件ずつ。一覧・項目の取得・解錠はできない）、`BridgeAgentFill`（`extension.md` §12。AI の代行入力の許可があるときだけ）、`PasskeyCreate`・`PasskeyGet`（`passkey.md` §9。そのページの RP のパスキーだけ） |
+| Agent Broker | `Hello`、`Status`、`AgentLogins`・`AgentRequestLogin`・`AgentRequestStatus`・`AgentCancel`（§15。ログインのメタデータと要求の状態だけ。秘密を含む応答はない） |
 | 同期 | `Hello`、`Status`、同期の要求（§10） |
 | 鍵エージェント | `Hello`、`KeyAgentAttach`（§13）だけ |
 
@@ -193,6 +193,7 @@ UI は `KeyAgentAttach` を出せない。鍵エージェントの役割は、�
 - 自動施錠（`crypto.md`）はデーモンが行う。クライアントが何もしなくても、時間が来れば施錠される。デーモンは 1 秒ごとに期限を調べ、過ぎたドメインの鍵をメモリから消す。
 - マスターパスワードを変えると、パスワードのドメインは施錠される。古いパスワードで解錠した状態を、新しいパスワードの下に持ち越さない。
 - デーモンが終了すると、すべてのドメインが施錠される。
+- Agent Broker の役割の要求と、拡張ブリッジの `BridgeAgentFill` は、鍵を使っても自動施錠の時計を進めない（§15）。AI の要求が金庫を開いたままにしないためである。
 
 ## 8. デーモンの起動と終了
 
@@ -450,3 +451,22 @@ Android では、金庫は `isolatedProcess` のサービスで動き、金庫�
 
 - イメージは金庫ファイルそのもの（SQLite のデータベース）で、中身は暗号文と、デスクトップの金庫ファイルに平文で置いているもの（`threat-model.md` §9）だけである。
 - 金庫のプロセスは、渡されたイメージを信用しない。デスクトップで金庫ファイルを開くときと同じ検査（`application_id`、スキーマの版、`trusted_schema = OFF`）をし、アイテム・op・レコードは使うときに署名と AEAD で確かめる。
+
+## 15. Agent Broker の要求
+
+AI エージェントのログイン要求（`broker.md`）。番号 48〜55 を使い、56〜63 を予約する。詳しくは `broker.md` §9。
+
+| 番号 | 要求 | 呼べる役割 | 応答 | 内容 |
+|---|---|---|---|---|
+| 48 | `AgentLogins` | Agent Broker | `AgentLoginList`（応答 33） | オリジンに一致するログインの ID・題名・利用者名・一致の度合い・TOTP の有無 |
+| 49 | `AgentRequestLogin` | Agent Broker | `AgentRequestState`（応答 34） | ログインの要求を作る |
+| 50 | `AgentRequestStatus` | Agent Broker | `AgentRequestState` | 要求の今の状態 |
+| 51 | `AgentCancel` | Agent Broker | `AgentRequestState` | 要求を取り消す |
+| 52 | `AgentPending` | UI | `AgentRequestList`（応答 35） | この端末が受けた、待ち中と承認済みの要求。鍵を使わない |
+| 53 | `AgentDecide` | UI | `AgentRequestState` | 承認（本人確認の後）か拒否 |
+| 54 | `AgentRevoke` | UI | `Done` | 1 件、またはすべてを取り消す |
+| 55 | `AgentLog` | UI | `AgentRequestList` | 監査ログ（金庫のアイテム） |
+
+- `BUSY`（26）: ほかの要求が利用者の答えを待っている、または前の要求が承認されずに終わってから 60 秒たっていない。`RATE_LIMITED`（27）: この 1 時間の要求、または一覧したサイトが上限に達した。
+- Agent Broker の役割の要求と、拡張ブリッジの `BridgeAgentFill` は、鍵を使っても自動施錠の時計を進めない（§7、`broker.md` §5.4）。
+- Agent Broker の役割が受け取りうる応答（`HelloReply`・`StatusReply`・`AgentLoginList`・`AgentRequestState`・`Error`）には、秘密を入れる欄がない。

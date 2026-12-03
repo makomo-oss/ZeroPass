@@ -1,11 +1,11 @@
 # ZeroPass ブラウザ拡張と拡張ブリッジ仕様（extension.md）
 
 - 版: 0.1（ドラフト）
-- 関連: [ADR-0004](../adr/0004-process-architecture.md)、[脅威モデル](../threat-model.md) §4（境界 B2・B3）、T6、`docs/spec/ipc.md` §5
+- 関連: [ADR-0004](../adr/0004-process-architecture.md)、[脅威モデル](../threat-model.md) §4（境界 B2・B3）、T6・T7、`docs/spec/ipc.md` §5、`docs/spec/broker.md`
 - 実装: `apps/extension`（拡張）、`bins/zp-nmh`（拡張ブリッジ）、`crates/zp-origin`（オリジンの照合）、`bins/zp-vaultd`（拡張ブリッジの要求）
-- タスク: P4-04（本書の §1〜§5）、P4-05（§6・§7）、P4-06（§8・§9）、P5-04（§11）
+- タスク: P4-04（本書の §1〜§5）、P4-05（§6・§7）、P4-06（§8・§9）、P5-04（§11）、P7-04（§12）
 
-ブラウザ拡張は、ページのログインフォームに金庫のログインを入力し、ページのためにパスキーを作って使う（§11）。拡張は秘密を持たず、入力の瞬間にだけ、拡張ブリッジ `zp-nmh` を通じて金庫デーモンに 1 件ずつ尋ねる。
+ブラウザ拡張は、ページのログインフォームに金庫のログインを入力し、ページのためにパスキーを作って使う（§11）。AI エージェントのログインを利用者が承認したときは、そのログイン画面に入力する（§12）。拡張は秘密を持たず、入力の瞬間にだけ、拡張ブリッジ `zp-nmh` を通じて金庫デーモンに 1 件ずつ尋ねる。
 
 ```
 Web ページ ⇄ content script ⇄ 拡張の background ⇄（Native Messaging, stdio）⇄ zp-nmh ⇄（IPC, 拡張ブリッジの役割）⇄ zp-vaultd
@@ -17,7 +17,7 @@ Web ページ ⇄ content script ⇄ 拡張の background ⇄（Native Messaging
 2. **オリジンはブラウザが決める。** 照合に使うオリジンは、background が `runtime.onMessage` の `sender`（送り手のフレームの URL）から得る。content script やページが名乗るオリジンは使わない。
 3. **照合は金庫デーモンが行う。** 拡張とブリッジはオリジンを渡すだけで、どのログインがそのオリジンのものかは金庫デーモンが決める（§5）。パスワードは、そのオリジンに一致したログインについてだけ返す。
 4. **拡張ブリッジができることは狭い。** 一覧（`ListItems`）・項目の取得（`GetItem`）・解錠（パスワードのドメイン）はできない。施錠されていれば、利用者をデスクトップアプリへ案内する。
-5. **入力は利用者の操作から。** ページを読み込んだだけで入力しない。利用者が候補を選んだとき（ブラウザが `isTrusted` と認めた操作）だけ入力する（§7）。
+5. **入力は利用者の操作から。** ページを読み込んだだけで入力しない。利用者が候補を選んだとき（ブラウザが `isTrusted` と認めた操作）だけ入力する（§7）。例外は AI の代行入力（§12）で、利用者が手元の端末で承認した、そのオリジンへの 1 回の許可があるときだけ、操作なしに入力する。
 
 ## 2. 拡張の識別
 
@@ -63,7 +63,7 @@ Native Messaging の形式（4 バイトのネイティブエンディアンの�
 | `type` | 引数 | 応答 | 金庫デーモンへの要求 |
 |---|---|---|---|
 | `status` | — | `vault`（金庫があるか）、`running`（デーモンが動いているか）、`unlocked`（パスワードのドメイン）、`totp`（TOTP のドメインがあるか）、`passkeys`（パスキーのドメインがあるか） | `Status` |
-| `find` | `origin`、`top`（タブの最上位のフレームのオリジン） | `logins`: `id`、`title`、`username`、`match`（`exact` / `site`）。**パスワードは含まない** | `BridgeFind` |
+| `find` | `origin`、`top`（タブの最上位のフレームのオリジン） | `logins`: `id`、`title`、`username`、`match`（`exact` / `site`）。**パスワードは含まない**。`agent`: このフレームに AI の代行入力の許可があるか（§12） | `BridgeFind` |
 | `fill` | `origin`、`top`、`item`（ログインの ID） | `username`、`password` | `BridgeFill` |
 | `totp` | `origin`、`top`、`item`（ログインの ID） | `code`（Windows Hello が尋ねる） | `BridgeTotp` |
 | `compare` | `origin`、`top`、`username`、`password` | `item`（そのページの、その利用者名のログイン。なければ空）、`same`（パスワードも同じか） | `BridgeCompare` |
@@ -71,6 +71,7 @@ Native Messaging の形式（4 バイトのネイティブエンディアンの�
 | `update` | `origin`、`top`、`item`、`password` | — | `BridgeUpdate` |
 | `passkey_create` | `origin`、`top`、`rp_id`、`rp_name`、`user_id`、`user_name`、`user_display_name`、`challenge`、`algorithms`（COSE の番号、好みの順）、`exclude`（ID の一覧） | `credential_id`、`client_data_json`、`attestation_object`、`authenticator_data`、`public_key`、`algorithm`（Windows Hello が尋ねる） | `PasskeyCreate`（`passkey.md` §9） |
 | `passkey_get` | `origin`、`top`、`rp_id`、`challenge`、`allow`（ID の一覧）、`chosen`（選んだ候補の ID。なければ空） | `credential_id`、`client_data_json`、`authenticator_data`、`signature`、`user_handle`、または `choices`（`credential_id`、`user_name`、`display_name`）（Windows Hello が尋ねる。選んだ候補の送り直しを除く） | `PasskeyGet` |
+| `agent_fill` | `origin`、`top`、`password`（ページにパスワード欄があるか） | `filled`（許可があったか）。あれば `username` と、`password` を求めたときは `password`（§12） | `BridgeAgentFill` |
 | `open_app` | — | — | （なし。デスクトップアプリを起動する） |
 
 - エラーの `code` は IPC のエラーコード（`ipc.md` §4.2。`Locked`、`NoVault` など）か、ブリッジのもの（`NotRunning`: 金庫デーモンが動いていない、`BadRequest`）。
@@ -80,16 +81,17 @@ Native Messaging の形式（4 バイトのネイティブエンディアンの�
 
 ## 4. 金庫デーモンの要求（拡張ブリッジの役割）
 
-番号 100〜111 を使う（`ipc.md` §4.3）。
+番号 100〜111 を使う（`ipc.md` §4.3）。100〜106 を使用中。
 
 | 番号 | 要求 | 応答 | 内容 |
 |---|---|---|---|
-| 100 | `BridgeFind { origin, top_origin }` | `BridgeLogins`（応答 24） | `origin` に一致するログイン（§5）。ID、題名、利用者名、一致の度合い。パスワードの要らない場面でも、**秘密は含まない** |
+| 100 | `BridgeFind { origin, top_origin }` | `BridgeLogins`（応答 24） | `origin` に一致するログイン（§5）。ID、題名、利用者名、一致の度合い。パスワードの要らない場面でも、**秘密は含まない**。`agent`: このフレームに使える AI の代行入力の許可があるか（§12） |
 | 101 | `BridgeFill { origin, item_id, top_origin }` | `BridgeCredential`（応答 25） | ログイン 1 件の利用者名とパスワード。そのログインが `origin` に一致しなければ `DENIED` |
 | 102 | `BridgeTotp { origin, top_origin, item_id }` | `TotpCodeReply` | ログインがページに一致すれば、TOTP のドメインを**施錠してから鍵エージェントで解錠し直し**（毎回 Windows Hello）、そのログインに結び付いた TOTP のコードを返す。結び付いたものがなければ `ITEM_NOT_FOUND` |
 | 103 | `BridgeSave { origin, top_origin, title, username, password }` | `ItemAdded` | ページのオリジンを URL とするログインを加える |
 | 104 | `BridgeUpdate { origin, top_origin, item_id, password }` | `Done` | ページに一致するログインのパスワードを置き換える |
 | 105 | `BridgeCompare { origin, top_origin, username, password }` | `BridgeComparison`（応答 26） | ページに一致し、利用者名が同じログインと、そのパスワードが同じか |
+| 106 | `BridgeAgentFill { origin, top_origin, password }` | `BridgeCredential`（応答 25）か `Done` | AI の代行入力（§12）。このフレームに使える許可があれば利用者名と、`password` ならパスワードも返し、パスワードを返したら許可を使用済みにする。許可がなければ `Done` |
 
 拡張ブリッジの役割が呼べるのは、`Hello`、`Status`、この表の要求だけである。パスワードのドメインが施錠されていれば `LOCKED`。
 
@@ -219,3 +221,14 @@ ZeroPass は何も表示せず、元の関数がそのまま答える。
 - **パスキーの自動入力**（条件付きの仲介）には加わらない。ZeroPass のパスキーは、ページの「パスキーでサインイン」などのボタン（モーダルの要求）から使う。
 - **ページの世界**: 置き換えたスクリプトはページと同じ世界で動くので、ページのスクリプトはそれを見たり、さらに置き換えたりできる。できるのは、そのページ自身の要求（そのページの RP のパスキー）に関わることだけで、ほかのサイトのパスキーには触れられない（オリジンはブラウザが決め、照合は金庫デーモンが行う）。
 - 乗っ取られた拡張とブリッジの限界は §10 と同じ（オリジンを偽れば、別のサイトのパスキーで署名させられる。署名のたびに Windows Hello が利用者を確かめることは変わらない）。
+
+## 12. AI の代行入力（P7-04）
+
+AI エージェントのログインを、利用者が手元の端末で承認したとき（`broker.md` §6）、拡張はそのログイン画面に利用者名とパスワードを入れる。許可（`broker.md` §5.3）は金庫デーモンが持ち、拡張は持たない。
+
+- **尋ねるとき**: content script は、ログインのフォーム（§7 のパスワード欄、または利用者名だけの段階の欄）が見えたとき、background に `agent_fill` を尋ねる。ページの読み込みの後、DOM の変化でフォームが現れたとき、欄にフォーカスして `find` の答えの `agent` が真のとき、である。同じフォームについては、パスワード欄の有無が変わったときだけ尋ね直す。尋ねる間隔は 2 秒以上空ける。
+- **答え**: 許可がなければ何も入れない。あれば、§7 の入力の条件 2〜4（同じサイトのフレーム、見えて有効な欄、パスワードは `type=password` の欄だけ）で入れる。条件 1（利用者の操作）の代わりが、利用者の承認した許可である。パスワード欄がなければ利用者名だけを入れ、許可は残る（2 段階のログイン）。
+- **入れないもの**: ワンタイムコード（`broker.md` §7.3）。パスキーは対象外。
+- **送信しない**: フォームの送信は AI が行う。送信を検出したときの保存・更新の提案（§8）は、入れたものと金庫のものが同じなので出ない。
+- **ほかのフレーム**: 許可のオリジンと同じオリジンのフレームで、最上位のフレームが同じサイトのものだけ（金庫デーモンが確かめる）。
+- 代行入力の値も、§1 の 1 のとおり、フォームに入れたら捨てる。

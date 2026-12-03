@@ -34,7 +34,7 @@
 | デスクトップ UI | **Tauri 2 + Svelte + TypeScript** | Electron 比で起動が速く軽量、バックエンドが Rust でコアと同一言語 |
 | モバイル UI | **Kotlin + Jetpack Compose** / **Swift + SwiftUI**（ネイティブシェル） | Autofill Service・Credential Manager（Android 14+）・ASCredentialProviderExtension（iOS 17+）・生体認証付きキーストアはネイティブ実装が必須 |
 | ブラウザ拡張 | **WXT + TypeScript（MV3）** + Native Messaging ホスト（Rust） | Chrome/Edge/Firefox を単一コードで対応。拡張は秘密を保持せずデーモンに都度問い合わせ |
-| AI 連携 | **MCP サーバー**（公式 Rust SDK `rmcp`, stdio） | エージェント連携の標準。ツール戻り値に秘密を含めない設計にしやすい |
+| AI 連携 | **MCP サーバー**（stdio。`rmcp` ではなく自作: ADR-0013） | エージェント連携の標準。ツール戻り値に秘密を含めない設計にしやすい |
 | 生体認証 / HW 鍵 | Windows Hello + TPM（`windows`）、Secure Enclave + LocalAuthentication、Android Keystore(StrongBox) + BiometricPrompt | TOTP 鍵を「生体認証必須の HW 鍵」でのみラップするため |
 | 品質 | `cargo-deny`, `cargo-audit`, `cargo-fuzz`, `proptest`, `criterion`, GitHub Actions | サプライチェーン検査とパーサのファジング |
 
@@ -371,7 +371,10 @@ docs/    threat-model.md  adr/  spec/
   - 未確認（Linux の実機がない）: スマホとの BLE の同期・ペアリング、X11・Wayland でのクリップボード（コピー・30 秒後の消去・履歴の除外）、GTK のファイルダイアログ、Landlock のないカーネルでの起動（ファイルは制限されず警告を出す）。
 
 ### Phase 7: Agent Broker（第 3 層）
-- [ ] **P7-01** `docs/spec/broker.md`: 権限モデル（オリジン束縛・単回・短寿命のログイン許可、承認 UI 文言、監査ログ）と、AI に返してよい情報の範囲を仕様化（依存: G-01）
+- [x] **P7-01** `docs/spec/broker.md`: 権限モデル（オリジン束縛・単回・短寿命のログイン許可、承認 UI 文言、監査ログ）と、AI に返してよい情報の範囲を仕様化（依存: G-01）
+  - **仕様（2026-12-03）**: `docs/spec/broker.md`、[ADR-0013](../docs/adr/0013-mcp-server-in-house.md)（MCP サーバーは自作。`rmcp` の標準入出力のトランスポートは tokio の `net` 経由で `mio`・`socket2` を入れ、外しても 38 個の新しい依存と非同期ランタイムが入る）、[ADR-0014](../docs/adr/0014-agent-requests-in-the-vault.md)（要求と決定を金庫のアイテムとして記録し、同期でほかの端末の承認を運ぶ。許可そのものは要求を受けた端末の金庫デーモンのメモリにだけ置く）、`ipc.md` §15（要求 48〜55、応答 33〜35、エラー 26・27）、`extension.md` §12（代行入力、要求 106）、脅威モデル 0.4（§5.8、§8 の 6）。
+  - 決めたこと: ツールは `list_logins`（指定したオリジンに一致するログインの ID・題名・利用者名・一致の度合い・TOTP の有無だけ）、`request_login`、`login_status`、`cancel_login`。許可は要求したオリジンと完全に同じフレーム（最上位も同じサイト）、パスワードの入力 1 回、承認から 2 分。TOTP のコードは画面に出るので代行入力しない。毎回の本人確認（Windows Hello、スマホの生体認証、なければマスターパスワード）。承認画面に AI の文を出さない（名乗りは確かめていないと明示）。同時に 1 件、承認されずに終わった後 60 秒、1 時間に 10 件、一覧は 1 時間に 20 サイト。broker の要求は自動施錠の時計を進めない。
+  - 残るリスク（`broker.md` §10、利用者に伝えること）: AI がページで JavaScript を実行できればパスワードを読める。AI にシェルを与えると、解錠中は `zp-cli` で秘密を読める（broker の外。脅威モデル §8 の 6 で未決）。この版より前の端末は監査ログのアイテムを読めず、パスワードの一覧に失敗するので、使う前に全端末を更新する（ADR-0014）。
 - [ ] **P7-02** `zp-broker`: MCP サーバー（`list_logins` はメタデータのみ、`request_login`）（依存: P7-01, P3-01）
 - [ ] **P7-03** 承認フロー: 要求 → 手元端末で生体認証 → 一時許可発行（ペア済みスマホでの承認にも対応）（依存: P7-02, P4-02）
 - [ ] **P7-04** ログイン代行: 拡張経由で対象タブへ直接入力し、MCP 応答・ログ・DOM 読み取り経路に秘密が出ないことを検証（依存: P7-03, P4-05）
