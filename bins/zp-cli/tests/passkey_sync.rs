@@ -37,6 +37,11 @@ fn program(name: &str) -> PathBuf {
 
 /// The bridge is another package: `cargo test -p zp-cli` does not build it.
 fn bridge_is_built() {
+    // CI: `cargo nextest run --workspace` built it already (see
+    // `common::daemon_is_built`).
+    if std::env::var_os("ZEROPASS_TEST_PROGRAMS_BUILT").is_some() {
+        return;
+    }
     let mut cargo = Command::new(env!("CARGO"));
     cargo.args(["build", "--locked", "-p", "zp-nmh"]);
     if program("zp-cli")
