@@ -41,6 +41,7 @@ export type Ask =
   | { kind: "find" }
   | { kind: "fill"; item: string }
   | { kind: "totp"; item: string }
+  | { kind: "agent_fill"; password: boolean }
   | { kind: "typed_username"; username: string }
   | { kind: "submitted"; username: string; password: string }
   | { kind: "pending" }
@@ -78,7 +79,20 @@ export type TotpAnswer =
 export interface FindAnswer {
   state: PageState;
   logins: Login[];
+  /** Whether an approved sign-in request of an AI agent may fill this frame. */
+  agent?: boolean;
   message?: string;
+}
+
+/**
+ * What an approved sign-in request of an AI agent fills in
+ * (docs/spec/extension.md §12): nothing unless `filled`; the password only
+ * if the form has a password field.
+ */
+export interface AgentFillAnswer {
+  filled: boolean;
+  username: string;
+  password: string;
 }
 
 export type FillAnswer =

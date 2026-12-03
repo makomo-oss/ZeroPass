@@ -80,7 +80,7 @@ function inputs(root: Document | ShadowRoot | Element): HTMLInputElement[] {
  * The form a field belongs to, or the nearest container that holds other
  * fields: an element, the shadow root it lives in, or the document.
  */
-function scopeOf(input: HTMLInputElement): Element | ShadowRoot | Document {
+export function scopeOf(input: HTMLInputElement): Element | ShadowRoot | Document {
   if (input.form) return input.form;
   let node: Node | null = input.parentNode;
   while (node) {
@@ -192,4 +192,18 @@ export function isOtpField(input: HTMLInputElement): boolean {
 /** The one-time-code field `field` is, if it is one the user can type into. */
 export function otpField(field: HTMLInputElement, visible: Visible): HTMLInputElement | null {
   return isOtpField(field) && usable(field, visible) ? field : null;
+}
+
+/** Words of buttons that show or hide the password, rather than sign in. */
+const TOGGLE_WORDS = /show|hide|reveal|unmask|display|toggle|表示|非表示|見る/i;
+
+/** Whether a button only shows or hides what was typed. */
+export function isToggle(button: Element): boolean {
+  const words = [
+    button.textContent ?? "",
+    button.getAttribute("aria-label") ?? "",
+    button.getAttribute("title") ?? "",
+    button.getAttribute("data-testid") ?? "",
+  ].join(" ");
+  return TOGGLE_WORDS.test(words) && !/sign|log ?in|ログイン|次へ|next|continue/i.test(words);
 }

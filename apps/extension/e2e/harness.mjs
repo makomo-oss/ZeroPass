@@ -20,7 +20,7 @@ export const PASSWORD = "correct horse battery staple";
 
 const root = resolve(import.meta.dirname, "..", "..", "..");
 const profile = process.argv.includes("--release") ? "release" : "debug";
-const bin = (name) => join(root, "target", profile, `${name}.exe`);
+export const bin = (name) => join(root, "target", profile, `${name}.exe`);
 export const extensionDir = join(root, "apps", "extension", ".output", "chrome-mv3");
 
 /**

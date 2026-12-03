@@ -9,6 +9,7 @@ import { Bridge } from "../lib/bridge";
 import { originsOf, type Sender } from "../lib/origins";
 import {
   stateOf,
+  type AgentFillAnswer,
   type Ask,
   type BridgeError,
   type FillAnswer,
@@ -34,7 +35,7 @@ function failed(error: unknown): BridgeError {
 async function find(origin: string, top: string): Promise<FindAnswer> {
   try {
     const reply = await bridge.ask({ type: "find", origin, top });
-    return { state: "ok", logins: (reply.logins as Login[]) ?? [] };
+    return { state: "ok", logins: (reply.logins as Login[]) ?? [], agent: reply.agent === true };
   } catch (error) {
     const { code, message } = failed(error);
     return { state: stateOf(code), logins: [], message };
@@ -48,6 +49,21 @@ async function fill(origin: string, top: string, item: string): Promise<FillAnsw
   } catch (error) {
     const { code, message } = failed(error);
     return { ok: false, state: stateOf(code), message };
+  }
+}
+
+/**
+ * The login an AI agent's sign-in request was approved for, if the frame
+ * may have it (docs/spec/extension.md §12). Nothing when ZeroPass cannot
+ * answer: the agent is told by the broker, not here.
+ */
+async function agentFill(origin: string, top: string, password: boolean): Promise<AgentFillAnswer> {
+  try {
+    const reply = await bridge.ask({ type: "agent_fill", origin, top, password });
+    if (reply.filled !== true) return { filled: false, username: "", password: "" };
+    return { filled: true, username: String(reply.username ?? ""), password: String(reply.password ?? "") };
+  } catch {
+    return { filled: false, username: "", password: "" };
   }
 }
 
@@ -250,6 +266,11 @@ async function handle(ask: Ask, sender: Sender & { id?: string }): Promise<unkno
       const origins = sender.tab ? originsOf(sender) : null;
       if (!origins) return { ok: false, state: "unsupported", message: "not a web page" } satisfies TotpAnswer;
       return totp(origins.origin, origins.top, ask.item);
+    }
+    case "agent_fill": {
+      const origins = sender.tab ? originsOf(sender) : null;
+      if (!origins) return { filled: false, username: "", password: "" } satisfies AgentFillAnswer;
+      return agentFill(origins.origin, origins.top, ask.password === true);
     }
     case "typed_username": {
       const tab = sender.tab?.id;
