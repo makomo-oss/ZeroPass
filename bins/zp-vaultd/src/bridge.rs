@@ -125,6 +125,8 @@ pub(crate) fn find(vault: &mut Vault, request: &proto::BridgeFind) -> Reply {
     });
     Ok(response::Body::BridgeLogins(proto::BridgeLogins {
         logins: found.into_iter().map(|(_, login)| login).collect(),
+        // Told by the caller, who holds the sign-in requests of AI agents.
+        agent: false,
     }))
 }
 

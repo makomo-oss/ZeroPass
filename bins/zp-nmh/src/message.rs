@@ -127,6 +127,16 @@ pub(crate) enum Request {
         #[serde(default)]
         chosen: String,
     },
+    /// The login an AI agent's sign-in request was approved for, if this
+    /// frame may have it (`docs/spec/extension.md` §12): the user name, and
+    /// the password if the form has a password field.
+    AgentFill {
+        origin: String,
+        #[serde(default)]
+        top: String,
+        #[serde(default)]
+        password: bool,
+    },
     /// Start the desktop application.
     OpenApp,
 }
@@ -162,6 +172,9 @@ pub(crate) enum Answer {
     },
     Logins {
         logins: Vec<Login>,
+        /// Whether an approved sign-in request of an AI agent may fill this
+        /// frame.
+        agent: bool,
     },
     Credential {
         #[serde(serialize_with = "secret")]
@@ -172,6 +185,15 @@ pub(crate) enum Answer {
     Code {
         #[serde(serialize_with = "secret")]
         code: Zeroizing<String>,
+    },
+    /// What an approved sign-in request of an AI agent fills in: nothing
+    /// unless `filled`; the password only if it was asked for.
+    AgentFill {
+        filled: bool,
+        #[serde(serialize_with = "secret", skip_serializing_if = "is_empty")]
+        username: Zeroizing<String>,
+        #[serde(serialize_with = "secret", skip_serializing_if = "is_empty")]
+        password: Zeroizing<String>,
     },
     Comparison {
         /// The login of the page with that user name, or empty.
@@ -219,6 +241,10 @@ fn secret<S: serde::Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(value)
+}
+
+fn is_empty(value: &Zeroizing<String>) -> bool {
+    value.is_empty()
 }
 
 /// Why a request failed.
@@ -324,6 +350,17 @@ mod tests {
             envelope(r#"{"id":1,"type":"open_app"}"#).request,
             Request::OpenApp
         );
+        assert_eq!(
+            envelope(
+                r#"{"id":2,"type":"agent_fill","origin":"https://example.com","password":true}"#
+            )
+            .request,
+            Request::AgentFill {
+                origin: "https://example.com".to_owned(),
+                top: String::new(),
+                password: true,
+            }
+        );
         for bad in [
             r#"{"id":1,"type":"list"}"#,
             r#"{"id":1,"type":"fill","origin":"https://example.com"}"#,
@@ -348,6 +385,30 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&reply).unwrap(),
             r#"{"id":5,"ok":true,"username":"alice","password":"hunter2"}"#
+        );
+        let nothing = Reply::new(
+            8,
+            Ok(Answer::AgentFill {
+                filled: false,
+                username: Zeroizing::default(),
+                password: Zeroizing::default(),
+            }),
+        );
+        assert_eq!(
+            serde_json::to_string(&nothing).unwrap(),
+            r#"{"id":8,"ok":true,"filled":false}"#
+        );
+        let name_only = Reply::new(
+            9,
+            Ok(Answer::AgentFill {
+                filled: true,
+                username: Zeroizing::new("alice".to_owned()),
+                password: Zeroizing::default(),
+            }),
+        );
+        assert_eq!(
+            serde_json::to_string(&name_only).unwrap(),
+            r#"{"id":9,"ok":true,"filled":true,"username":"alice"}"#
         );
         let done = Reply::new(6, Ok(Answer::Done {}));
         assert_eq!(

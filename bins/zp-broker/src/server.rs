@@ -28,7 +28,8 @@ const INSTRUCTIONS: &str = "ZeroPass signs you in to websites with the user's sa
 Find the user's logins for a site with list_logins, then ask for one with request_login. \
 The user approves each request on their own device. \
 Once a request is approved, open or reload the site's sign-in page in the browser that has the ZeroPass extension: \
-ZeroPass fills in the user name and password, and you submit the form. \
+ZeroPass fills in the user name and puts a stand-in (dots) into the password field: \
+submit the form as it is, and ZeroPass puts the password in as the form is sent. \
 ZeroPass does not fill in one-time codes: ask the user for those. \
 Never ask the user for a password.";
 

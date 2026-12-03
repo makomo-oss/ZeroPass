@@ -702,6 +702,91 @@ impl Agents {
         self.reply(self.requests.len() - 1, now)
     }
 
+    /// The approved request whose grant (§5.3) covers a frame of `origin`,
+    /// in a tab whose top frame is of `top` (`None`: the frame is the top):
+    /// the very origin of the request, in a tab of the same site.
+    fn grant(&self, origin: &Origin, top: Option<&Origin>, now: u64) -> Option<usize> {
+        if top.is_some_and(|top| !origin.same_site(top)) {
+            return None;
+        }
+        let origin = origin.to_string();
+        self.requests.iter().position(|request| {
+            request.state() == AgentState::Approved
+                && request.deadline().is_some_and(|deadline| now < deadline)
+                && request.record.origin == origin
+        })
+    }
+
+    /// The frame's origin and its tab's top frame's, as the extension's
+    /// bridge names them (`docs/spec/extension.md` §4).
+    fn frame(origin: &str, top: &str) -> Result<(Origin, Option<Origin>), proto::Error> {
+        let parse = |text: &str| {
+            Origin::parse(text).map_err(|error| convert::bad_request(&error.to_string()))
+        };
+        let top = if top.is_empty() {
+            None
+        } else {
+            Some(parse(top)?)
+        };
+        Ok((parse(origin)?, top))
+    }
+
+    /// Whether an approved request may fill a frame of `origin` (§7.1): the
+    /// extension then asks for it as soon as the login form shows.
+    pub(crate) fn may_fill(&mut self, vault: &mut Vault, origin: &str, top: &str) -> bool {
+        let now = self.now();
+        self.refresh(vault, now);
+        Self::frame(origin, top)
+            .is_ok_and(|(origin, top)| self.grant(&origin, top.as_ref(), now).is_some())
+    }
+
+    /// The login of the approved request that covers the frame (§7.1),
+    /// read again: it must still be there and belong to the frame's origin.
+    /// The user name always; the password if the form has a password field,
+    /// which uses the approval up. Nothing (`Done`) without an approval.
+    /// Read and written quietly: filling for an agent is not the user's
+    /// activity (§5.4).
+    pub(crate) fn fill(&mut self, vault: &mut Vault, request: &proto::BridgeAgentFill) -> Reply {
+        let nothing = || Ok(response::Body::Done(proto::Done {}));
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        let (origin, top) = Self::frame(&request.origin, &request.top_origin)?;
+        let Some(index) = self.grant(&origin, top.as_ref(), now) else {
+            return nothing();
+        };
+        let Ok(login_id) = convert::item_id(&self.requests[index].record.login_item_id) else {
+            return nothing();
+        };
+        let login = match vault.quietly(|vault| vault.get_content::<Password>(login_id)) {
+            Ok(Content::Login(login))
+                if origin
+                    .best_match(login.urls.iter().map(String::as_str))
+                    .is_some() =>
+            {
+                login
+            }
+            _ => {
+                // Deleted, or no longer of this site, since it was approved.
+                log("the login an AI agent's request was approved for no longer fits the page");
+                return nothing();
+            }
+        };
+        let mut credential = proto::BridgeCredential {
+            username: login.username.clone(),
+            password: String::new(),
+        };
+        if request.password {
+            credential.password.push_str(&login.password);
+            self.requests[index].end(AgentState::Used, now);
+            self.write(vault);
+            log("filled in the login an AI agent's request was approved for");
+        }
+        Ok(response::Body::BridgeCredential(credential))
+    }
+
     /// Where a request stands, now.
     pub(crate) fn status(&mut self, vault: &mut Vault, id: &[u8]) -> Reply {
         let index = self.index(id)?;

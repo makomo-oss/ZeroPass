@@ -1058,7 +1058,18 @@ impl Service {
                 agents.synced(vault, &written);
                 Ok(reply)
             }
-            Body::BridgeFind(request) => crate::bridge::find(self.vault(state)?, &request),
+            Body::BridgeFind(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                let mut reply = crate::bridge::find(vault, &request)?;
+                if let response::Body::BridgeLogins(logins) = &mut reply {
+                    logins.agent = agents.may_fill(vault, &request.origin, &request.top_origin);
+                }
+                Ok(reply)
+            }
+            Body::BridgeAgentFill(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.fill(vault, &request)
+            }
             Body::BridgeFill(request) => crate::bridge::fill(self.vault(state)?, &request),
             Body::BridgeCompare(request) => crate::bridge::compare(self.vault(state)?, &request),
             Body::BridgeSave(request) => crate::bridge::save(self.vault(state)?, &request),

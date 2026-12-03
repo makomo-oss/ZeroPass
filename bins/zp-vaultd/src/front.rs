@@ -742,6 +742,7 @@ fn permitted(role: Role, request: &request::Body) -> bool {
                 | request::Body::BridgeSave(_)
                 | request::Body::BridgeUpdate(_)
                 | request::Body::BridgeCompare(_)
+                | request::Body::BridgeAgentFill(_)
                 | request::Body::PasskeyCreate(_)
                 | request::Body::PasskeyGet(_)
         ),

@@ -191,11 +191,11 @@ pub enum ErrorCode {
 /// One request from a client to the daemon.
 #[derive(Clone, PartialEq, Message)]
 pub struct Request {
-    /// The request. Tags 54, 56–63, 67–79 and 106–111 are reserved
+    /// The request. Tags 54, 56–63, 67–79 and 107–111 are reserved
     /// (`docs/spec/ipc.md` §4.3).
     #[prost(
         oneof = "request::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 112, 113, 114"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 106, 112, 113, 114"
     )]
     pub body: Option<request::Body>,
 }
@@ -349,6 +349,10 @@ pub mod request {
         /// already in the vault.
         #[prost(message, tag = "105")]
         BridgeCompare(super::BridgeCompare),
+        /// Extension bridge: the login an AI agent's request was approved
+        /// for, if the frame may have it (`docs/spec/broker.md` §7).
+        #[prost(message, tag = "106")]
+        BridgeAgentFill(super::BridgeAgentFill),
         /// Makes a passkey for a web page (`navigator.credentials.create`,
         /// `docs/spec/passkey.md` §9). The user is verified anew.
         #[prost(message, tag = "64")]
@@ -1743,6 +1747,10 @@ pub struct BridgeLogins {
     /// The matching logins.
     #[prost(message, repeated, tag = "1")]
     pub logins: Vec<BridgeLogin>,
+    /// Whether an approved sign-in request of an AI agent may fill this
+    /// frame (`docs/spec/broker.md` §7.1).
+    #[prost(bool, tag = "2")]
+    pub agent: bool,
 }
 
 /// A login that matches a page.
@@ -1843,6 +1851,23 @@ pub struct BridgeCompare {
     /// The password typed.
     #[prost(string, tag = "4")]
     pub password: String,
+}
+
+/// A login form of a frame, which an approved sign-in request of an AI agent
+/// may fill (`docs/spec/broker.md` §7). Answered with [`BridgeCredential`]
+/// if it may, `Done` otherwise.
+#[derive(Clone, PartialEq, Message)]
+pub struct BridgeAgentFill {
+    /// The frame's origin.
+    #[prost(string, tag = "1")]
+    pub origin: String,
+    /// The origin of the tab's top frame; empty for a top frame.
+    #[prost(string, tag = "2")]
+    pub top_origin: String,
+    /// Whether the form has a password field: only then is the password
+    /// given, and the approval used up.
+    #[prost(bool, tag = "3")]
+    pub password: bool,
 }
 
 /// Answer to [`BridgeCompare`].

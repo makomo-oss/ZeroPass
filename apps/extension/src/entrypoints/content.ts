@@ -1,16 +1,27 @@
 // In every frame of every page: finds login fields, offers the matching
 // logins under the field the user is in, and fills the one the user picks
 // (docs/spec/extension.md §7); fills one-time codes the same way (§9); after
-// the user signs in, offers to save or update the login (§8). It never fills
-// by itself and keeps nothing.
+// the user signs in, offers to save or update the login (§8). By itself, it
+// fills only the login of an AI agent's sign-in request that the user
+// approved, when the vault daemon says this frame may have it (§12). It
+// keeps nothing.
 
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 
-import { fieldsOf, findLoginFields, isPasswordField, otpField, usernameOf, type LoginFields } from "../lib/detect";
+import { AgentFiller } from "../lib/agent";
+import {
+  fieldsOf,
+  findLoginFields,
+  isPasswordField,
+  isToggle,
+  otpField,
+  usernameOf,
+  type LoginFields,
+} from "../lib/detect";
 import { fillLogin, setValue } from "../lib/fill";
 import { hideProposal, showProposal } from "../lib/proposal";
-import type { Ask, FillAnswer, FindAnswer, Login, Order, Proposal, TotpAnswer } from "../lib/protocol";
+import type { AgentFillAnswer, Ask, FillAnswer, FindAnswer, Login, Order, Proposal, TotpAnswer } from "../lib/protocol";
 import { Suggestions } from "../lib/suggestions";
 import { isVisible } from "../lib/visible";
 
@@ -19,22 +30,16 @@ const CACHE_MS = 15_000;
 /** One sign-in is reported once, however many events it causes. */
 const SUBMIT_DEBOUNCE_MS = 2000;
 
-/** Words of buttons that show or hide the password, rather than sign in. */
-const TOGGLE_WORDS = /show|hide|reveal|unmask|display|toggle|表示|非表示|見る/i;
-
-/** Whether a button only shows or hides what was typed. */
-function isToggle(button: Element): boolean {
-  const words = [
-    button.textContent ?? "",
-    button.getAttribute("aria-label") ?? "",
-    button.getAttribute("title") ?? "",
-    button.getAttribute("data-testid") ?? "",
-  ].join(" ");
-  return TOGGLE_WORDS.test(words) && !/sign|log ?in|ログイン|次へ|next|continue/i.test(words);
-}
-
 function ask<T>(message: Ask): Promise<T> {
   return browser.runtime.sendMessage(message) as Promise<T>;
+}
+
+/** Whether a change of the page may have brought or changed a login form. */
+function touchesFields(record: MutationRecord): boolean {
+  const holdsInput = (node: Node) =>
+    node instanceof HTMLInputElement || (node instanceof Element && node.getElementsByTagName("input").length > 0);
+  if (record.type === "attributes") return holdsInput(record.target);
+  return Array.from(record.addedNodes).some(holdsInput);
 }
 
 export default defineContentScript({
@@ -48,6 +53,13 @@ export default defineContentScript({
     let cached: { at: number; answer: FindAnswer } | null = null;
     let lastSubmit = 0;
     const isTop = window.top === window;
+    const filler = new AgentFiller({
+      document,
+      visible: isVisible,
+      ask: (password) => ask<AgentFillAnswer>({ kind: "agent_fill", password }),
+      now: () => Date.now(),
+      later: (run, ms) => void setTimeout(run, ms),
+    });
 
     async function found(): Promise<FindAnswer> {
       if (cached && Date.now() - cached.at < CACHE_MS && cached.answer.state === "ok") {
@@ -104,6 +116,8 @@ export default defineContentScript({
       anchor = field;
       anchorKind = code ? "code" : "login";
       const answer = await found();
+      // An approved sign-in request of an AI agent may fill this frame.
+      if (answer.agent) filler.check(true);
       // The user may have moved on while ZeroPass answered.
       if (anchor !== field || !isFocused(field)) return;
       suggestions.show(field, answer.state, answer.logins, code ? "One-time code (Windows Hello asks)" : "ZeroPass");
@@ -129,6 +143,8 @@ export default defineContentScript({
       if (Date.now() - lastSubmit < SUBMIT_DEBOUNCE_MS) return;
       const forms = findLoginFields(document, isVisible);
       const withPassword = forms.find((fields) => fields.password && fields.password.value !== "");
+      // Sent with the stand-in of a sign-in for an AI agent: nothing of the user's.
+      if (withPassword?.password && filler.standsIn(withPassword.password)) return;
       if (withPassword?.password) {
         lastSubmit = Date.now();
         const username = usernameOf(withPassword);
@@ -152,6 +168,8 @@ export default defineContentScript({
     document.addEventListener(
       "focusin",
       (event) => {
+        // Filling for an AI agent moves the focus: nothing to offer then.
+        if (filler.filling) return;
         const field = inputOf(event);
         if (field) void offer(field);
         else if (!suggestions.contains(event.target)) suggestions.hide();
@@ -200,6 +218,20 @@ export default defineContentScript({
       },
       true,
     );
+
+    // A login form that shows, now or later, may be filled for an AI agent
+    // whose sign-in request the user approved; its password goes in as the
+    // form is sent, ahead of the page's own handlers.
+    filler.listen(window);
+    filler.check();
+    new MutationObserver((records) => {
+      if (records.some(touchesFields)) filler.check();
+    }).observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["type", "hidden", "style", "class", "disabled", "readonly"],
+    });
 
     if (isTop) {
       // From the popup, through the background, to the top frame only.

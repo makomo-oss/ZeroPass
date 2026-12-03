@@ -46,13 +46,14 @@ npm audit --audit-level=moderate
 
 End to end (Windows): the real extension in Playwright's Chromium, the real
 bridge and the real vault daemon. Build the Rust programs first
-(`cargo build -p zp-nmh -p zp-vaultd -p zp-cli -p zp-keyagent`) and get the
+(`cargo build -p zp-nmh -p zp-vaultd -p zp-cli -p zp-keyagent -p zp-broker`) and get the
 browser once (`npx playwright install chromium`). The tests register the
 bridge for that browser under `HKCU` while they run and remove it after.
 
 ```sh
 node e2e/local.e2e.mjs                 # pages served locally (also in CI)
 node e2e/passkeys.e2e.mjs              # passkeys, checked by @simplewebauthn/server (also in CI)
+node e2e/agents.e2e.mjs                # sign-ins of AI agents through zp-broker (also in CI)
 node e2e/sites.e2e.mjs --offscreen     # login pages of well-known sites
 node e2e/webauthn-io.e2e.mjs --offscreen  # a passkey on https://webauthn.io
 ```
