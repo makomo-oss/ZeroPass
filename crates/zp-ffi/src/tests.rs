@@ -629,3 +629,92 @@ fn other_apps_get_logins_and_passkeys_through_the_vault_process() {
         Problem::Denied
     );
 }
+
+/// A computer's sign-in request of an AI agent, brought by sync, answered on
+/// the phone with biometrics (`docs/spec/broker.md` §6.3).
+#[test]
+fn the_phone_answers_a_sign_in_request_of_another_device() {
+    use zp_vault::Clock;
+    use zp_vault::model::{AgentRequest, AgentState as Recorded};
+
+    use crate::{AgentState, hex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("phone.zpvault");
+    let store = FakeKeyStore::new(5);
+    let client = phone(&path, Some(store.clone()));
+    client
+        .create(PHONE_PASSWORD.into(), "Phone".into(), false)
+        .unwrap();
+    drop(client);
+    // What sync brings: the computer's record of the request.
+    let mut vault = Vault::open_image(&std::fs::read(&path).unwrap(), Clock::system()).unwrap();
+    vault.unlock_password(PHONE_PASSWORD).unwrap();
+    let mut record = AgentRequest::default();
+    record.agent = "claude-code 2.1.0".into();
+    record.origin = "https://github.com".into();
+    record.login_title = "GitHub".into();
+    record.login_username = "alice".into();
+    record.requested_ms = Clock::system().now_ms();
+    record.state = Recorded::Pending as i32;
+    record.device_id = vec![9; 16];
+    let request = hex(vault.insert(record).unwrap().as_bytes());
+    std::fs::write(&path, vault.image().unwrap()).unwrap();
+    drop(vault);
+
+    let client = phone(&path, Some(store.clone()));
+    assert_eq!(
+        problem(client.agent_requests(0).unwrap_err()),
+        Problem::Locked
+    );
+    client.unlock_password(PHONE_PASSWORD.into()).unwrap();
+    let shown = client.agent_requests(0).unwrap();
+    assert_eq!(shown.len(), 1);
+    let shown = &shown[0];
+    assert_eq!(shown.id, request);
+    assert_eq!(shown.state, AgentState::Pending);
+    assert_eq!(
+        (shown.title.as_str(), shown.username.as_str()),
+        ("GitHub", "alice")
+    );
+    assert_eq!(shown.agent, "claude-code 2.1.0");
+    // A device the vault does not know is named by its identifier.
+    assert_eq!(shown.requested_on, "09090909");
+    assert!(!shown.here && shown.decided_ms == 0 && shown.decided_by.is_empty());
+    assert!(shown.remaining_ms > 100_000);
+
+    // A dismissed prompt decides nothing.
+    let prompts = store.prompts();
+    store.user_present.store(false, Ordering::SeqCst);
+    assert_eq!(
+        problem(
+            client
+                .agent_decide(request.clone(), true, String::new())
+                .unwrap_err()
+        ),
+        Problem::Cancelled
+    );
+    assert_eq!(client.agent_requests(0).unwrap()[0].decided_ms, 0);
+    store.user_present.store(true, Ordering::SeqCst);
+    let decided = client
+        .agent_decide(request.clone(), true, String::new())
+        .unwrap();
+    assert_eq!(store.prompts(), prompts + 2);
+    // The computer follows when sync brings the decision there.
+    assert_eq!(decided.state, AgentState::Pending);
+    assert!(decided.decided_here && decided.decided_ms > 0);
+    assert_eq!(decided.decided_by, "Phone");
+    let logged = &client.agent_requests(0).unwrap()[0];
+    assert_eq!(
+        (logged.decided_ms, logged.decided_here),
+        (decided.decided_ms, true)
+    );
+    assert_eq!(
+        problem(
+            client
+                .agent_decide("not hex".into(), false, String::new())
+                .unwrap_err()
+        ),
+        Problem::InvalidInput
+    );
+}

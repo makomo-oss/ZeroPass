@@ -140,11 +140,16 @@ fun PasskeysTab(model: VaultModel, scan: Scanner) {
 @Composable
 fun DevicesTab(model: VaultModel) {
     val state = model.state
+    if (state.agents != null) {
+        AgentsScreen(model)
+        return
+    }
     Page {
         Text("Devices", style = MaterialTheme.typography.headlineSmall)
         Button(onClick = model::syncNow, modifier = Modifier.testTag("sync-now")) { Text("Sync now") }
         Text("Syncs over Wi-Fi with the devices on the same network, and over Bluetooth with the others nearby.", style = MaterialTheme.typography.bodySmall)
         Text(state.lastSync, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("last-sync"))
+        OutlinedButton(onClick = model::showAgents, modifier = Modifier.testTag("agents")) { Text("AI sign-in requests") }
         Lines(state.log)
         state.devices.forEach { device ->
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

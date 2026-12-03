@@ -20,8 +20,9 @@ mod nearby;
 mod pages;
 
 pub use client::{
-    DeviceInfo, DeviceState, DomainState, HardwareError, ItemContent, ItemKind, ItemList,
-    ItemSummary, PlatformKeyStore, TotpCode, VaultClient, VaultConnector, VaultStatus,
+    AgentRequestInfo, AgentState, DeviceInfo, DeviceState, DomainState, HardwareError, ItemContent,
+    ItemKind, ItemList, ItemSummary, PlatformKeyStore, TotpCode, VaultClient, VaultConnector,
+    VaultStatus,
 };
 pub use engine::serve_vault_connection;
 pub use error::{Problem, ZpError};

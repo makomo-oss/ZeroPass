@@ -236,6 +236,72 @@ pub enum DeviceState {
     Revoked,
 }
 
+/// The state of a sign-in request of an AI agent (`docs/spec/broker.md`
+/// §5.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AgentState {
+    /// Waits for an answer.
+    Pending,
+    /// Approved, not used yet.
+    Approved,
+    /// The login was filled in.
+    Used,
+    /// The user denied it.
+    Denied,
+    /// Not answered, or not used, in time.
+    Expired,
+    /// The agent took it back.
+    Cancelled,
+    /// The user took it back, or the vault was locked.
+    Revoked,
+}
+
+impl AgentState {
+    fn from_proto(state: i32) -> Self {
+        match proto::AgentState::try_from(state) {
+            Ok(proto::AgentState::Pending) => Self::Pending,
+            Ok(proto::AgentState::Approved) => Self::Approved,
+            Ok(proto::AgentState::Used) => Self::Used,
+            Ok(proto::AgentState::Denied) => Self::Denied,
+            Ok(proto::AgentState::Cancelled) => Self::Cancelled,
+            Ok(proto::AgentState::Revoked) => Self::Revoked,
+            _ => Self::Expired,
+        }
+    }
+}
+
+/// A sign-in request of an AI agent, as the audit log tells it: no secret in
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AgentRequestInfo {
+    /// Its identifier (hexadecimal).
+    pub id: String,
+    /// Where it is.
+    pub state: AgentState,
+    /// The site the agent asked to sign in to.
+    pub origin: String,
+    /// The login's title when it was asked for.
+    pub title: String,
+    /// The login's user name when it was asked for.
+    pub username: String,
+    /// The name the agent gives itself: nobody checked it.
+    pub agent: String,
+    /// When it was asked for, in milliseconds since 1970.
+    pub requested_ms: u64,
+    /// How long it may still be answered (waiting) or used (approved).
+    pub remaining_ms: u64,
+    /// The name of the device that received it.
+    pub requested_on: String,
+    /// Whether this device received it.
+    pub here: bool,
+    /// When it was approved or denied (0 if not yet).
+    pub decided_ms: u64,
+    /// The name of the device that approved or denied it.
+    pub decided_by: String,
+    /// Whether this device approved or denied it.
+    pub decided_here: bool,
+}
+
 /// A device of the vault.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DeviceInfo {
@@ -832,5 +898,115 @@ impl VaultClient {
         Self::status_of(self.call(request::Body::SetUpDomain(proto::SetUpDomain {
             domain: domain_value(domain),
         }))?)
+    }
+
+    /// The sign-in requests of AI agents on every device of the vault, the
+    /// newest first, at most `limit` (0: all). The password domain must be
+    /// unlocked: the audit log is in it (`docs/spec/broker.md` §8).
+    pub fn agent_requests(&self, limit: u32) -> Result<Vec<AgentRequestInfo>, ZpError> {
+        let response::Body::AgentRequestList(list) =
+            self.call(request::Body::AgentLog(proto::AgentLog { limit }))?
+        else {
+            return Err(unexpected());
+        };
+        let names = self.device_names()?;
+        Ok(list
+            .requests
+            .iter()
+            .map(|request| agent_request_info(request, &names))
+            .collect())
+    }
+
+    /// Approves or denies a request (`docs/spec/broker.md` §6.3). An
+    /// approval asks the key store (biometrics), or checks
+    /// `master_password` on a phone without the TOTP and passkey domains.
+    /// A request another device received is answered with a decision that
+    /// sync takes there. Answers the request as it is afterwards.
+    pub fn agent_decide(
+        &self,
+        request_id: String,
+        approve: bool,
+        master_password: String,
+    ) -> Result<AgentRequestInfo, ZpError> {
+        let request_id = parse_hex::<16>(&request_id)
+            .ok_or_else(|| ZpError::new(Problem::InvalidInput, "malformed request identifier"))?;
+        let master_password = Zeroizing::new(master_password);
+        let response::Body::AgentRequestState(state) =
+            self.call(request::Body::AgentDecide(proto::AgentDecide {
+                request_id: request_id.to_vec(),
+                approve,
+                master_password: master_password.as_str().to_owned(),
+            }))?
+        else {
+            return Err(unexpected());
+        };
+        Ok(agent_request_info(&state, &self.device_names()?))
+    }
+}
+
+/// The names of the devices of the vault, by identifier; and which is this
+/// one.
+struct DeviceNames {
+    names: Vec<(Vec<u8>, String)>,
+    this_device: Vec<u8>,
+}
+
+impl DeviceNames {
+    /// The name of a device; its identifier's start if the vault does not
+    /// know it.
+    fn of(&self, device: &[u8]) -> String {
+        if device.is_empty() {
+            return String::new();
+        }
+        self.names
+            .iter()
+            .find(|(id, _)| id.as_slice() == device)
+            .map_or_else(
+                || hex(device).chars().take(8).collect(),
+                |(_, name)| name.clone(),
+            )
+    }
+}
+
+impl VaultClient {
+    fn device_names(&self) -> Result<DeviceNames, ZpError> {
+        let response::Body::Devices(devices) =
+            self.call(request::Body::ListDevices(proto::ListDevices {}))?
+        else {
+            return Err(unexpected());
+        };
+        let this_device = devices
+            .devices
+            .iter()
+            .find(|device| device.state == proto::DeviceState::ThisDevice as i32)
+            .map(|device| device.device_id.clone())
+            .unwrap_or_default();
+        Ok(DeviceNames {
+            names: devices
+                .devices
+                .into_iter()
+                .map(|device| (device.device_id, device.name))
+                .collect(),
+            this_device,
+        })
+    }
+}
+
+fn agent_request_info(state: &proto::AgentRequestState, names: &DeviceNames) -> AgentRequestInfo {
+    let mine = |device: &[u8]| !device.is_empty() && device == names.this_device.as_slice();
+    AgentRequestInfo {
+        id: hex(&state.request_id),
+        state: AgentState::from_proto(state.state),
+        origin: state.origin.clone(),
+        title: state.title.clone(),
+        username: state.username.clone(),
+        agent: state.agent.clone(),
+        requested_ms: state.requested_ms,
+        remaining_ms: state.remaining_ms,
+        requested_on: names.of(&state.device_id),
+        here: mine(&state.device_id),
+        decided_ms: state.decided_ms,
+        decided_by: names.of(&state.decided_by),
+        decided_here: mine(&state.decided_by),
     }
 }
