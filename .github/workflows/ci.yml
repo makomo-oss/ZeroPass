@@ -103,7 +103,14 @@ jobs:
       - run: cargo nextest --version
       - if: matrix.part != 2
         run: cargo clippy --workspace --all-targets --locked
-      - run: cargo nextest run --workspace --locked --profile ci ${{ matrix.part && format('--partition count:{0}/2', matrix.part) || '' }}
+      # The test run builds the programs of the packages that have tests of
+      # their own; the key agent has none. The tests do not build programs
+      # again (a different set of packages links the daemon anew, under the
+      # daemons other tests are running).
+      - run: cargo build --locked -p zp-keyagent
+      - env:
+          ZEROPASS_TEST_PROGRAMS_BUILT: "1"
+        run: cargo nextest run --workspace --locked --profile ci ${{ matrix.part && format('--partition count:{0}/2', matrix.part) || '' }}
       # nextest does not run documentation tests.
       - if: matrix.part != 1
         run: cargo test --workspace --doc --locked

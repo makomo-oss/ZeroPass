@@ -34,6 +34,13 @@ fn program(name: &str) -> PathBuf {
 fn others_are_built() {
     static BUILT: Once = Once::new();
     BUILT.call_once(|| {
+        // CI: `cargo nextest run --workspace` built every program already
+        // (and the workflow the key agent);
+        // building a different set here would link them again under the
+        // daemons that other tests are running.
+        if std::env::var_os("ZEROPASS_TEST_PROGRAMS_BUILT").is_some() {
+            return;
+        }
         let mut cargo = Command::new(env!("CARGO"));
         cargo.args([
             "build",
