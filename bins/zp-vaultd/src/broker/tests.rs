@@ -883,3 +883,191 @@ fn the_audit_log_tells_every_device_newest_first() {
 
     assert_eq!(f.log(1).len(), 1);
 }
+
+impl Fixture {
+    /// What the extension's bridge gets for a login form of a frame.
+    fn fill(&mut self, origin: &str, top: &str, password: bool) -> Option<(String, String)> {
+        let request = proto::BridgeAgentFill {
+            origin: origin.into(),
+            top_origin: top.into(),
+            password,
+        };
+        match self.agents.fill(&mut self.vault, &request).unwrap() {
+            response::Body::Done(_) => None,
+            response::Body::BridgeCredential(credential) => {
+                Some((credential.username.clone(), credential.password.clone()))
+            }
+            _ => panic!("neither a login nor nothing"),
+        }
+    }
+
+    /// A request for `origin`, approved by the user.
+    fn approved(&mut self, origin: &str, login: Option<ItemId>) -> Vec<u8> {
+        let id = self.request(origin, login).unwrap().request_id;
+        self.decide(&id, true, true).unwrap();
+        id
+    }
+}
+
+#[test]
+fn an_approved_login_fills_its_origin_once() {
+    let mut f = Fixture::new();
+    // Nothing before an approval, nor while the request waits.
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+    let waiting = f.request(EXAMPLE, None).unwrap().request_id;
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+    assert!(!f.agents.may_fill(&mut f.vault, EXAMPLE, ""));
+    f.decide(&waiting, true, true).unwrap();
+    assert!(f.agents.may_fill(&mut f.vault, EXAMPLE, ""));
+
+    // A step with the user name alone leaves the approval as it is.
+    assert_eq!(
+        f.fill(EXAMPLE, "", false),
+        Some(("dave".into(), String::new()))
+    );
+    assert_eq!(
+        f.fill(EXAMPLE, "", false),
+        Some(("dave".into(), String::new()))
+    );
+    assert_eq!(
+        f.status(&waiting).unwrap().state(),
+        proto::AgentState::Approved
+    );
+    // The password once: then the approval is used up.
+    assert_eq!(
+        f.fill(EXAMPLE, "", true),
+        Some(("dave".into(), SECRET.into()))
+    );
+    let used = f.status(&waiting).unwrap();
+    assert_eq!(used.state(), proto::AgentState::Used);
+    assert_eq!(used.ended_ms, f.time());
+    assert_eq!(f.record(&waiting).state(), AgentState::Used);
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+    assert_eq!(f.fill(EXAMPLE, "", false), None);
+    assert!(!f.agents.may_fill(&mut f.vault, EXAMPLE, ""));
+    // A used approval holds off nothing.
+    f.request(EXAMPLE, None).unwrap();
+}
+
+#[test]
+fn an_approval_fills_only_its_own_origin_in_a_tab_of_its_site() {
+    let mut f = Fixture::new();
+    let id = f.approved("https://github.com/login", Some(f.github_alice));
+    for (origin, top) in [
+        // Another host of the same site, where the login also matches.
+        ("https://gist.github.com", ""),
+        ("https://www.github.com", ""),
+        // Another scheme or port.
+        ("http://github.com", ""),
+        ("https://github.com:8443", ""),
+        // Look-alikes.
+        ("https://github.com.example.com", ""),
+        ("https://xn--gthub-n4a.com", ""),
+        // The right origin in a frame of another site's tab.
+        ("https://github.com", "https://example.com"),
+    ] {
+        assert_eq!(f.fill(origin, top, true), None, "{origin} in {top}");
+        assert!(
+            !f.agents.may_fill(&mut f.vault, origin, top),
+            "{origin} in {top}"
+        );
+    }
+    assert_eq!(f.status(&id).unwrap().state(), proto::AgentState::Approved);
+    // In a tab of the same site, a frame of the origin is filled.
+    assert_eq!(
+        f.fill("https://github.com", "https://gist.github.com", true),
+        Some(("alice".into(), SECRET.into()))
+    );
+    // Malformed origins are refused, not matched.
+    let request = proto::BridgeAgentFill {
+        origin: "not an origin".into(),
+        top_origin: String::new(),
+        password: true,
+    };
+    assert_eq!(
+        code(f.agents.fill(&mut f.vault, &request).unwrap_err()),
+        ErrorCode::BadRequest
+    );
+}
+
+#[test]
+fn an_approval_ends_with_its_time_the_agent_or_the_lock() {
+    // Two minutes after the approval.
+    let mut f = Fixture::new();
+    f.keep_unlocked();
+    f.approved(EXAMPLE, None);
+    f.advance(GRANT_MS - 1);
+    assert!(f.agents.may_fill(&mut f.vault, EXAMPLE, ""));
+    f.advance(1);
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+
+    // Cancelled by the agent.
+    let mut f = Fixture::new();
+    let id = f.approved(EXAMPLE, None);
+    f.cancel(&id).unwrap();
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+
+    // The password domain locked: nothing, and the approval is gone after
+    // unlocking.
+    let mut f = Fixture::new();
+    let id = f.approved(EXAMPLE, None);
+    f.agents.lock(&mut f.vault);
+    f.vault.lock(DomainId::Password);
+    let request = proto::BridgeAgentFill {
+        origin: EXAMPLE.into(),
+        top_origin: String::new(),
+        password: true,
+    };
+    assert_eq!(
+        code(f.agents.fill(&mut f.vault, &request).unwrap_err()),
+        ErrorCode::Locked
+    );
+    f.vault.unlock_password(PASSWORD).unwrap();
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+    assert_eq!(f.status(&id).unwrap().state(), proto::AgentState::Revoked);
+}
+
+#[test]
+fn a_login_changed_since_the_approval_is_read_again() {
+    let mut f = Fixture::new();
+    f.approved(EXAMPLE, Some(f.example));
+    // No longer of this site.
+    let mut moved = login("Example", "dave", "https://example.org");
+    moved.password = "moved".into();
+    f.vault.update(f.example, moved).unwrap();
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+
+    // A new password is the one filled in.
+    let mut f = Fixture::new();
+    f.approved(EXAMPLE, Some(f.example));
+    let mut changed = login("Example", "dave", EXAMPLE);
+    changed.password = "the new password".into();
+    f.vault.update(f.example, changed).unwrap();
+    assert_eq!(
+        f.fill(EXAMPLE, "", true),
+        Some(("dave".into(), "the new password".into()))
+    );
+
+    // Deleted.
+    let mut f = Fixture::new();
+    f.approved(EXAMPLE, Some(f.example));
+    f.vault.delete::<Password>(f.example).unwrap();
+    assert_eq!(f.fill(EXAMPLE, "", true), None);
+}
+
+#[test]
+fn filling_for_an_agent_does_not_keep_the_vault_unlocked() {
+    let mut f = Fixture::new();
+    f.set_auto_lock(Duration::from_secs(300));
+    let id = f.approved(EXAMPLE, None);
+    // The approval was the user's last activity.
+    f.advance(GRANT_MS - 1_000);
+    f.agents.may_fill(&mut f.vault, EXAMPLE, "");
+    f.fill(EXAMPLE, "", false).unwrap();
+    f.fill(EXAMPLE, "", true).unwrap();
+    assert_eq!(f.status(&id).unwrap().state(), proto::AgentState::Used);
+    f.advance(300_000 - GRANT_MS + 1_000 - 1);
+    assert!(f.vault.is_unlocked(DomainId::Password));
+    f.advance(1);
+    assert!(!f.vault.is_unlocked(DomainId::Password));
+}
