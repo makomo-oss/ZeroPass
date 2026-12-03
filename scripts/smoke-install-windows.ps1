@@ -70,7 +70,7 @@ New-NetFirewallRule -DisplayName 'zp-syncd' -Direction Inbound -Action Allow -Pr
 
 # 1. Install.
 & (Join-Path $Package 'install.ps1')
-foreach ($name in 'zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe', 'uninstall.ps1') {
+foreach ($name in 'zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe', 'zp-broker.exe', 'uninstall.ps1') {
     Assert (Test-Path (Join-Path $destination $name)) "$name is installed"
 }
 $run = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').ZeroPass
