@@ -458,7 +458,7 @@ AI エージェントのログイン要求（`broker.md`）。番号 48〜55 を
 
 | 番号 | 要求 | 呼べる役割 | 応答 | 内容 |
 |---|---|---|---|---|
-| 48 | `AgentLogins` | Agent Broker | `AgentLoginList`（応答 33） | オリジンに一致するログインの ID・題名・利用者名・一致の度合い・TOTP の有無 |
+| 48 | `AgentLogins` | Agent Broker | `AgentLoginList`（応答 33） | オリジンに一致するログインの ID・題名・利用者名・一致の度合い |
 | 49 | `AgentRequestLogin` | Agent Broker | `AgentRequestState`（応答 34） | ログインの要求を作る |
 | 50 | `AgentRequestStatus` | Agent Broker | `AgentRequestState` | 要求の今の状態 |
 | 51 | `AgentCancel` | Agent Broker | `AgentRequestState` | 要求を取り消す |
