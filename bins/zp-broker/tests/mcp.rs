@@ -367,3 +367,113 @@ fn an_agent_gets_logins_without_secrets_and_waits_for_the_user() {
     assert!(log.contains("request_login: revoked"), "{log}");
     assert!(!log.contains("github"), "{log}");
 }
+
+/// The whole way of an approval: the agent asks through the broker, the
+/// user approves with `zp-cli agent` and the master password (this vault
+/// has no hardware key store), and the agent learns it without a secret.
+#[test]
+fn the_user_approves_and_the_agent_learns_it() {
+    others_are_built();
+    let temp = tempfile::tempdir().unwrap();
+    let vault = temp.path().join("approve.zpvault");
+    let _daemon = Daemon(&vault);
+    cli(&vault, &["init"], &[PASSWORD, PASSWORD]);
+    let github = added(&cli(
+        &vault,
+        &[
+            "add",
+            "login",
+            "--title",
+            "GitHub",
+            "--username",
+            "alice",
+            "--url",
+            "https://github.com/login",
+        ],
+        &[PASSWORD, GITHUB_PASSWORD],
+    ));
+
+    let mut broker = Broker::start(&vault);
+    broker.call(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": { "name": "test-agent", "version": "1.0" },
+        }),
+    );
+    let id = broker.ask(
+        "tools/call",
+        json!({ "name": "request_login", "arguments": { "url": "https://github.com" } }),
+    );
+    // The user sees the request, with what ZeroPass checked.
+    let mut pending = String::new();
+    for _ in 0..100 {
+        pending = cli(&vault, &["agent", "pending"], &[]);
+        if pending.contains("1 request(s)") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let line = pending.lines().next().unwrap();
+    assert!(
+        line.contains("https://github.com  GitHub · alice"),
+        "{line}"
+    );
+    assert!(line.contains("\"test-agent 1.0\""), "{line}");
+    let request = line.split_whitespace().next().unwrap().to_owned();
+    // A wrong master password approves nothing.
+    let wrong = Command::new(program("zp-cli"))
+        .arg("--vault")
+        .arg(&vault)
+        .arg("--no-hardware-keystore")
+        .args(["agent", "approve", &request])
+        .env_remove("ZEROPASS_VAULT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            writeln!(child.stdin.take().unwrap(), "not the master password")?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(!wrong.status.success());
+    let approved = cli(&vault, &["agent", "approve", &request], &[PASSWORD]);
+    assert!(
+        approved.starts_with("approved: ZeroPass fills in GitHub · alice once"),
+        "{approved}"
+    );
+
+    let reply = broker.answer(id);
+    let state = &reply["result"]["structuredContent"];
+    assert_eq!(state["state"], json!("approved"), "{reply}");
+    assert_eq!(state["request_id"], json!(request));
+    assert_eq!(state["login_id"], json!(github));
+    assert!(
+        state["expires_in_seconds"].as_u64().unwrap() > 100,
+        "{state}"
+    );
+    // Approved once: approving again decides nothing.
+    let again = Command::new(program("zp-cli"))
+        .arg("--vault")
+        .arg(&vault)
+        .arg("--no-hardware-keystore")
+        .args(["agent", "deny", &request])
+        .env_remove("ZEROPASS_VAULT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
+    // The audit log tells who decided.
+    let log = cli(&vault, &["agent", "log"], &[]);
+    assert!(log.contains(&format!("{request}  approved")), "{log}");
+
+    let seen = broker.seen.clone();
+    let log = broker.finish();
+    for secret in [PASSWORD, GITHUB_PASSWORD] {
+        assert!(!seen.contains(secret), "{seen}");
+        assert!(!log.contains(secret), "{log}");
+    }
+    assert!(log.contains("request_login: approved"), "{log}");
+}

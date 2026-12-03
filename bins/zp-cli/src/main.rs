@@ -235,6 +235,38 @@ enum Command {
     Import { file: PathBuf },
     /// Change the master password.
     Passwd,
+    /// Answer the sign-in requests of AI agents (made through `zp-broker`).
+    Agent {
+        #[command(subcommand)]
+        action: AgentAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentAction {
+    /// List the requests this device received that wait for an answer, and
+    /// those approved but not used yet.
+    Pending,
+    /// Approve a request: the AI agent's browser gets the login filled in
+    /// once, within 2 minutes; the agent never sees the password. Windows
+    /// Hello asks first, or the master password on a device without a
+    /// hardware key store.
+    Approve {
+        /// The request identifier (32 hex digits), as `pending` shows it.
+        request: String,
+    },
+    /// Deny a request.
+    Deny {
+        /// The request identifier (32 hex digits), as `pending` shows it.
+        request: String,
+    },
+    /// Show the sign-in requests of every device of the vault, the newest
+    /// first.
+    Log {
+        /// How many to show; 0 for all.
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
 }
 
 #[derive(Subcommand)]

@@ -11,7 +11,9 @@ use zp_ipc::proto::{self, ErrorCode, item, new_item, request, response};
 use zp_ipc::{Client, IpcError};
 use zp_vault::VaultError;
 
-use super::{AddKind, CliResult, Command, Input, clipboard, domain_name, mask, parse_id};
+use super::{
+    AddKind, AgentAction, CliResult, Command, Input, clipboard, domain_name, mask, parse_id,
+};
 
 fn to_proto(domain: DomainId) -> proto::Domain {
     match domain {
@@ -482,6 +484,7 @@ impl Remote {
                 ))?;
                 writeln!(out, "master password changed")?;
             }
+            Command::Agent { action } => self.agent(action, out)?,
             Command::Pair | Command::ReceiveKeys | Command::Sync { .. } => {
                 unreachable!("pairing and sync open a connection to another device: see `nearby`")
             }
@@ -654,6 +657,107 @@ impl Remote {
         }
     }
 
+    /// `agent`: the sign-in requests of AI agents (`docs/spec/broker.md`
+    /// §6.2).
+    fn agent(&mut self, action: AgentAction, out: &mut impl Write) -> CliResult<()> {
+        match action {
+            AgentAction::Pending => {
+                let requests =
+                    self.agent_requests(request::Body::AgentPending(proto::AgentPending {}))?;
+                for state in &requests {
+                    writeln!(out, "{}", agent_line(state))?;
+                }
+                writeln!(out, "{} request(s)", requests.len())?;
+            }
+            AgentAction::Approve { request } => self.agent_decide(&request, true, out)?,
+            AgentAction::Deny { request } => self.agent_decide(&request, false, out)?,
+            AgentAction::Log { limit } => {
+                self.ensure_unlocked(DomainId::Password)?;
+                let requests =
+                    self.agent_requests(request::Body::AgentLog(proto::AgentLog { limit }))?;
+                for state in &requests {
+                    writeln!(out, "{}  {}", utc(state.requested_ms), agent_line(state))?;
+                }
+                writeln!(out, "{} request(s)", requests.len())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn agent_requests(
+        &mut self,
+        request: request::Body,
+    ) -> CliResult<Vec<proto::AgentRequestState>> {
+        match self.call(request)? {
+            response::Body::AgentRequestList(list) => Ok(list.requests),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Approves or denies a request. An approval is verified by the daemon:
+    /// through Windows Hello where this device has a domain it unlocks,
+    /// otherwise with the master password asked for here.
+    fn agent_decide(
+        &mut self,
+        request: &str,
+        approve: bool,
+        out: &mut impl Write,
+    ) -> CliResult<()> {
+        let request_id = parse_id(request)?.as_bytes().to_vec();
+        let status = self.vault_status()?;
+        let hardware = status.domains.iter().any(|state| {
+            state.available
+                && matches!(
+                    from_proto(state.domain),
+                    Some(DomainId::Totp | DomainId::Passkey)
+                )
+        });
+        let mut decide = proto::AgentDecide {
+            request_id,
+            approve,
+            master_password: String::new(),
+        };
+        if approve {
+            if hardware {
+                self.with_key_agent()?;
+            } else {
+                let password = self.input.secret("Master password: ")?;
+                decide.master_password.push_str(&password);
+            }
+        }
+        let response::Body::AgentRequestState(state) =
+            self.call(request::Body::AgentDecide(decide))?
+        else {
+            return Err(unexpected());
+        };
+        let decided_here = state.decided_ms != 0 && state.decided_by == status.device_id;
+        match proto::AgentState::try_from(state.state) {
+            Ok(proto::AgentState::Approved) if approve && decided_here => writeln!(
+                out,
+                "approved: ZeroPass fills in {} once, in the next {}",
+                login_of(&state),
+                minutes(state.remaining_ms)
+            )?,
+            Ok(proto::AgentState::Denied) if !approve && decided_here => {
+                writeln!(out, "denied")?;
+            }
+            // Another device received it: it follows when sync brings this.
+            Ok(proto::AgentState::Pending) if decided_here => writeln!(
+                out,
+                "{}: the device that received the request follows once it syncs with this one",
+                if approve { "approved" } else { "denied" }
+            )?,
+            _ => {
+                return Err(format!(
+                    "nothing was decided: the request is {}",
+                    agent_state_name(state.state)
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
     fn revoke(
         &mut self,
         device: &str,
@@ -743,6 +847,78 @@ fn kind_name(kind: i32) -> &'static str {
     }
 }
 
+fn agent_state_name(state: i32) -> &'static str {
+    match proto::AgentState::try_from(state) {
+        Ok(proto::AgentState::Pending) => "pending",
+        Ok(proto::AgentState::Approved) => "approved",
+        Ok(proto::AgentState::Used) => "used",
+        Ok(proto::AgentState::Denied) => "denied",
+        Ok(proto::AgentState::Expired) => "expired",
+        Ok(proto::AgentState::Cancelled) => "cancelled",
+        Ok(proto::AgentState::Revoked) => "revoked",
+        _ => "unknown",
+    }
+}
+
+/// `m:ss`.
+fn minutes(ms: u64) -> String {
+    let seconds = ms.div_ceil(1000);
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn login_of(state: &proto::AgentRequestState) -> String {
+    if state.username.is_empty() {
+        state.title.clone()
+    } else {
+        format!("{} · {}", state.title, state.username)
+    }
+}
+
+/// One request on a line: what ZeroPass checked, and the name the agent
+/// gives itself, which nobody checked (`docs/spec/broker.md` §6.1).
+fn agent_line(state: &proto::AgentRequestState) -> String {
+    let left = match proto::AgentState::try_from(state.state) {
+        Ok(proto::AgentState::Pending | proto::AgentState::Approved) => {
+            format!("  {} left", minutes(state.remaining_ms))
+        }
+        _ => String::new(),
+    };
+    format!(
+        "{}  {:<9}{left}  {}  {}  requested by \"{}\" (the name it gives itself)",
+        hex(&state.request_id),
+        agent_state_name(state.state),
+        state.origin,
+        login_of(state),
+        state.agent
+    )
+}
+
+/// A time as `YYYY-MM-DD HH:MM UTC`.
+fn utc(ms: u64) -> String {
+    let seconds = ms / 1000;
+    let (days, of_day) = (seconds / 86_400, seconds % 86_400);
+    // Days since 1970-01-01 to a civil date (H. Hinnant's algorithm).
+    let z = i64::try_from(days).unwrap_or(0) + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        of_day / 3600,
+        of_day % 3600 / 60
+    )
+}
+
 fn print_item(out: &mut impl Write, item: &proto::Item, reveal: bool) -> io::Result<()> {
     match &item.content {
         Some(item::Content::Login(login)) => {
@@ -780,4 +956,39 @@ fn print_item(out: &mut impl Write, item: &proto::Item, reveal: bool) -> io::Res
         None => writeln!(out, "kind:  unknown")?,
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_told_in_utc() {
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(951_782_400_000), "2000-02-29 00:00 UTC");
+        assert_eq!(utc(1_796_299_199_000), "2026-12-03 11:59 UTC");
+    }
+
+    #[test]
+    fn a_request_is_one_line_with_what_was_checked() {
+        let state = proto::AgentRequestState {
+            request_id: vec![0xab; 16],
+            state: proto::AgentState::Pending as i32,
+            origin: "https://github.com".into(),
+            title: "GitHub".into(),
+            username: "alice".into(),
+            agent: "claude-code 2.1.0".into(),
+            remaining_ms: 103_000,
+            ..proto::AgentRequestState::default()
+        };
+        assert_eq!(
+            agent_line(&state),
+            format!(
+                "{}  pending    1:43 left  https://github.com  GitHub · alice  requested by \"claude-code 2.1.0\" (the name it gives itself)",
+                "ab".repeat(16)
+            )
+        );
+        assert_eq!(minutes(120_000), "2:00");
+        assert_eq!(minutes(1), "0:01");
+    }
 }
