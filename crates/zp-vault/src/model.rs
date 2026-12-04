@@ -241,9 +241,10 @@ pub enum AgentState {
     Unspecified = 0,
     /// Waiting for the user.
     Pending = 1,
-    /// Approved; the password has not been filled yet.
+    /// Approved; ZeroPass has not started to sign in yet.
     Approved = 2,
-    /// The password was filled into the page.
+    /// The password was filled into the page, for the agent to send (the
+    /// delegated filling of version 0.1, no longer made).
     Used = 3,
     /// The user denied it.
     Denied = 4,
@@ -253,6 +254,12 @@ pub enum AgentState {
     Cancelled = 6,
     /// The user took it back, or locked the vault.
     Revoked = 7,
+    /// ZeroPass is signing in, in the agent's browser (`docs/spec/broker.md` §7).
+    SigningIn = 8,
+    /// ZeroPass signed in.
+    SignedIn = 9,
+    /// ZeroPass could not sign in; `AgentRequest::failure` says why (§7.4).
+    Failed = 10,
 }
 
 impl AgentState {
@@ -260,7 +267,10 @@ impl AgentState {
     pub const fn is_final(self) -> bool {
         !matches!(
             self,
-            AgentState::Pending | AgentState::Approved | AgentState::Unspecified
+            AgentState::Pending
+                | AgentState::Approved
+                | AgentState::SigningIn
+                | AgentState::Unspecified
         )
     }
 
@@ -275,6 +285,9 @@ impl AgentState {
             AgentState::Expired => "expired",
             AgentState::Cancelled => "cancelled",
             AgentState::Revoked => "revoked",
+            AgentState::SigningIn => "signing_in",
+            AgentState::SignedIn => "signed_in",
+            AgentState::Failed => "failed",
         }
     }
 }
@@ -319,6 +332,13 @@ pub struct AgentRequest {
     /// The device whose daemon received it (16 bytes).
     #[prost(bytes = "vec", tag = "11")]
     pub device_id: Vec<u8>,
+    /// When ZeroPass started to sign in, or 0.
+    #[prost(uint64, tag = "12")]
+    pub started_ms: u64,
+    /// Why ZeroPass could not sign in (`docs/spec/broker.md` §7.4), if it
+    /// could not.
+    #[prost(string, tag = "13")]
+    pub failure: String,
 }
 
 /// What another device decided about a sign-in request.
@@ -650,6 +670,8 @@ mod tests {
             decided_by: vec![6; 16],
             ended_ms: 0,
             device_id: vec![6; 16],
+            started_ms: 0,
+            failure: String::new(),
         }
     }
 
@@ -681,8 +703,12 @@ mod tests {
     }
 
     #[test]
-    fn only_waiting_and_approved_requests_can_still_change() {
-        for state in [AgentState::Pending, AgentState::Approved] {
+    fn only_waiting_approved_and_signing_in_requests_can_still_change() {
+        for state in [
+            AgentState::Pending,
+            AgentState::Approved,
+            AgentState::SigningIn,
+        ] {
             assert!(!state.is_final(), "{}", state.name());
         }
         for state in [
@@ -691,6 +717,8 @@ mod tests {
             AgentState::Expired,
             AgentState::Cancelled,
             AgentState::Revoked,
+            AgentState::SignedIn,
+            AgentState::Failed,
         ] {
             assert!(state.is_final(), "{}", state.name());
         }

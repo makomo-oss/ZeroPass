@@ -1,7 +1,7 @@
 <script lang="ts">
   // The "AI sign-ins" screen (docs/spec/broker.md §8.3): the sign-in
   // requests of AI agents on every device of the vault, the newest first,
-  // and revoking those that still wait or are approved and unused. Revoking
+  // and revoking those that still wait, are approved, or are signing in. Revoking
   // asks for no confirmation: it only ever takes something away.
   import { agentOutcome, agents, errorMessage, isCommandError, type AgentRecord } from "../api";
 
@@ -69,13 +69,13 @@
       onclick={() => void revoke()}
       disabled={busy || revocable.length === 0}
       data-testid="revoke-all"
-      title="End every request that waits or is approved and unused">Revoke all</button
+      title="End every request that waits, is approved, or is signing in">Revoke all</button
     >
   </header>
 
   <p class="muted">
     The requests AI agents made to sign in with your logins, on every device of this vault, the newest
-    first. Revoke a request that waits or was approved and not used yet: it ends at once on the device
+    first. Revoke a request that waits, was approved, or is signing in: it ends at once on the device
     that received it, or when that device next syncs with this one.
   </p>
 

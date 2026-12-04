@@ -1177,6 +1177,7 @@ fn agent_request(origin: &str) -> request::Body {
         origin: origin.into(),
         item_id: Vec::new(),
         agent: "test-agent 1.0".into(),
+        page: origin.into(),
     })
 }
 
@@ -1256,6 +1257,25 @@ fn the_agent_broker_gets_logins_without_secrets_and_asks_the_user() {
             origin: "https://example.com".into(),
             top_origin: String::new(),
             password: true,
+            request_id: state.request_id.clone(),
+        }),
+        request::Body::BridgeAgentStart(proto::BridgeAgentStart {
+            origin: "https://example.com".into(),
+            top_origin: String::new(),
+        }),
+        request::Body::BridgeAgentNext(proto::BridgeAgentNext {
+            request_id: state.request_id.clone(),
+            link: String::new(),
+        }),
+        request::Body::BridgeAgentTotp(proto::BridgeAgentTotp {
+            request_id: state.request_id.clone(),
+            origin: "https://example.com".into(),
+            top_origin: String::new(),
+        }),
+        request::Body::BridgeAgentEnd(proto::BridgeAgentEnd {
+            request_id: state.request_id.clone(),
+            signed_in: true,
+            failure: String::new(),
         }),
         request::Body::AgentRevoke(proto::AgentRevoke {
             request_id: Vec::new(),
@@ -1576,4 +1596,106 @@ fn a_decision_made_on_another_device_comes_with_sync() {
     let state = computer.agent_state(agent_status(&request.request_id));
     assert_eq!(state.state(), proto::AgentState::Approved);
     assert_eq!(state.decided_by, phone_device);
+}
+
+#[test]
+fn signing_in_for_an_agent_asks_the_user_again_for_the_code() {
+    use std::sync::atomic::Ordering;
+
+    use crate::port::testing::FakeAgent;
+
+    let dir = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::new(5));
+    let port: Arc<dyn crate::port::KeyAgentPort> = agent.clone();
+    let fixture = Fixture {
+        front: Front::local(
+            dir.path().join("test.zpvault"),
+            KeyStoreChoice::Platform,
+            Some(port),
+        ),
+        _dir: dir,
+    };
+    fixture.create();
+    let bank = fixture.add(login("Bank", "hunter2-hunter2"));
+    fixture.add(new_item::Content::Totp(proto::NewTotp {
+        otpauth_uri: "otpauth://totp/Bank:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(),
+        login_id: Some(bank),
+    }));
+    let example = "https://example.com";
+    let prompts = || agent.prompts.load(Ordering::SeqCst);
+    let code = |reply: Reply| ErrorCode::try_from(reply.err().unwrap().code).unwrap();
+    let start = || {
+        let start = request::Body::BridgeAgentStart(proto::BridgeAgentStart {
+            origin: example.into(),
+            top_origin: String::new(),
+        });
+        match fixture.call_as(Role::Bridge, start).unwrap() {
+            response::Body::BridgeAgentRun(run) => run.request_id,
+            _ => panic!("ZeroPass did not start"),
+        }
+    };
+    let fill = |id: &[u8]| {
+        request::Body::BridgeAgentFill(proto::BridgeAgentFill {
+            origin: example.into(),
+            top_origin: String::new(),
+            password: true,
+            request_id: id.to_vec(),
+        })
+    };
+    let totp = |id: &[u8]| {
+        request::Body::BridgeAgentTotp(proto::BridgeAgentTotp {
+            request_id: id.to_vec(),
+            origin: example.into(),
+            top_origin: String::new(),
+        })
+    };
+
+    let request = fixture.agent_state(agent_request(example));
+    fixture
+        .decided(agent_decide(&request.request_id, true, ""))
+        .unwrap();
+    let id = start();
+    assert_eq!(id, request.request_id);
+    // Not before the password; nobody is asked.
+    let before = prompts();
+    assert_eq!(
+        code(fixture.call_as(Role::Bridge, totp(&id))),
+        ErrorCode::Denied
+    );
+    assert_eq!(prompts(), before);
+    match fixture.call_as(Role::Bridge, fill(&id)).unwrap() {
+        response::Body::BridgeCredential(credential) => {
+            assert_eq!(credential.password, "hunter2-hunter2");
+        }
+        _ => panic!("no login"),
+    }
+    // The user is asked for the code, as for the extension's codes; once.
+    let response::Body::TotpCode(reply) = fixture.call_as(Role::Bridge, totp(&id)).unwrap() else {
+        panic!("not a code");
+    };
+    assert_eq!(reply.code.len(), 6);
+    assert_eq!(prompts(), before + 1);
+    assert_eq!(
+        code(fixture.call_as(Role::Bridge, totp(&id))),
+        ErrorCode::Denied
+    );
+    assert_eq!(prompts(), before + 1);
+
+    // A dismissed prompt gives no code, and the code is not asked for again.
+    let request = fixture.agent_state(agent_request(example));
+    fixture
+        .decided(agent_decide(&request.request_id, true, ""))
+        .unwrap();
+    let id = start();
+    fixture.call_as(Role::Bridge, fill(&id)).unwrap();
+    agent.user_present.store(false, Ordering::SeqCst);
+    assert_eq!(
+        code(fixture.call_as(Role::Bridge, totp(&id))),
+        ErrorCode::UserCancelled
+    );
+    agent.user_present.store(true, Ordering::SeqCst);
+    assert_eq!(
+        code(fixture.call_as(Role::Bridge, totp(&id))),
+        ErrorCode::Denied
+    );
 }

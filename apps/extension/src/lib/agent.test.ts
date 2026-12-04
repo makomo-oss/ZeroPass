@@ -1,26 +1,147 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { AGENT_ASK_MS, AgentFiller, HOLD_MS, STAND_IN, type AgentFrame } from "./agent";
-import type { AgentFillAnswer } from "./protocol";
+import {
+  AgentPage,
+  LOAD_MS,
+  NONE_MS,
+  QUIET_MS,
+  STUCK_MS,
+  clearFields,
+  pageView,
+  send,
+  signInLink,
+  submitControl,
+  type AgentOrder,
+  type AgentPageFrame,
+  type ViewReport,
+} from "./agent";
 
-const NOTHING: AgentFillAnswer = { filled: false, username: "", password: "" };
-const SECRET = "hunter2";
+const SECRET = "hunter2-hunter2";
+// Nothing is laid out here: a field is seen unless hidden.
+const visible = (element: HTMLElement) => element.isConnected && !element.closest("[hidden]");
+const field = (id: string) => document.getElementById(id) as HTMLInputElement;
 
-/** A frame whose clock and timers the test moves, and whose questions it answers. */
-class TestFrame implements AgentFrame {
+/** Stops forms from going anywhere, and counts what was sent. */
+let listening = new AbortController();
+let submitted: string[] = [];
+
+beforeEach(() => {
+  listening = new AbortController();
+  submitted = [];
+  document.addEventListener(
+    "submit",
+    (event) => {
+      event.preventDefault();
+      submitted.push((event.target as HTMLFormElement).id);
+    },
+    { capture: true, signal: listening.signal },
+  );
+});
+
+afterEach(() => {
+  listening.abort();
+  document.body.innerHTML = "";
+});
+
+describe("what a page shows", () => {
+  it("tells a whole sign-in form, its steps, a code and nothing apart", () => {
+    const cases: [string, string][] = [
+      [`<form><input autocomplete="username"><input type="password"></form>`, "signin"],
+      [`<form><input type="email" name="email"><button>Next</button></form>`, "username"],
+      [`<form><input type="password" autocomplete="current-password"></form>`, "password"],
+      [`<form><input autocomplete="one-time-code" maxlength="6"></form>`, "code"],
+      [`<form><input type="password" autocomplete="one-time-code"></form>`, "code"],
+      [`<form><input name="q" type="search"></form><p>Welcome</p>`, "none"],
+      // A form for a new password only: not a sign-in.
+      [`<form><input autocomplete="username"><input type="password" autocomplete="new-password"></form>`, "none"],
+      [`<form hidden><input autocomplete="username"><input type="password"></form>`, "none"],
+    ];
+    for (const [html, view] of cases) {
+      document.body.innerHTML = html;
+      expect(pageView(document, visible).view, html).toBe(view);
+    }
+  });
+
+  it("finds a link to sign in, and not one that does something else", () => {
+    document.body.innerHTML = `
+      <a href="/register">Sign up</a>
+      <a href="/logout">Log out</a>
+      <a href="javascript:void(0)">Log in</a>
+      <a href="/login" hidden>Log in</a>
+      <a href="/about">About us, and why you should log in to see more of what we have for you here</a>
+      <a href="/session/new" aria-label="Sign in to your account"><svg></svg></a>
+      <a href="/signin">ログイン</a>`;
+    expect(signInLink(document, visible)).toBe(new URL("/session/new", document.baseURI).href);
+    document.body.innerHTML = `<a href="/register">新規登録</a><a href="/home">Home</a>`;
+    expect(signInLink(document, visible)).toBe("");
+  });
+});
+
+describe("sending a form", () => {
+  it("presses the submit button, not one that shows the password", () => {
+    document.body.innerHTML = `<form id="f">
+      <input id="u" autocomplete="username"><input type="password" id="p">
+      <button type="button" aria-label="Show password">👁</button>
+      <button id="go">Sign in</button></form>`;
+    expect(submitControl(field("p"), visible)?.id).toBe("go");
+    expect(send(field("p"), visible)).toBe(true);
+    expect(submitted).toEqual(["f"]);
+  });
+
+  it("presses a button that signs in or goes on, around a field outside a form", () => {
+    document.body.innerHTML = `<div><div><input id="u" type="email" name="email"></div>
+      <button id="help">Help</button><div role="button" id="next">Next</div></div>`;
+    let pressed = "";
+    field("next").addEventListener("click", () => (pressed = "next"));
+    expect(send(field("u"), visible)).toBe(true);
+    expect(pressed).toBe("next");
+  });
+
+  it("sends a form without a button itself, and nothing without a form", () => {
+    document.body.innerHTML = `<form id="f"><input type="password" id="p"></form>`;
+    expect(send(field("p"), visible)).toBe(true);
+    expect(submitted).toEqual(["f"]);
+    document.body.innerHTML = `<div><input type="password" id="p"><button>Show</button></div>`;
+    expect(send(field("p"), visible)).toBe(false);
+  });
+
+  it("empties what was filled in, password and code fields", () => {
+    document.body.innerHTML = `<input id="u" value="alice"><input id="other" value="kept">
+      <input type="password" id="p" value="${SECRET}"><input autocomplete="one-time-code" id="c" value="123456">`;
+    let told = "";
+    field("p").addEventListener("input", () => (told = field("p").value));
+    told = "untold";
+    clearFields(document, [field("u")]);
+    expect([field("u").value, field("other").value, field("p").value, field("c").value]).toEqual(["", "kept", "", ""]);
+    expect(told).toBe("");
+  });
+});
+
+/** A top frame whose clock and timers the test moves, and whose questions it answers. */
+class TestFrame implements AgentPageFrame {
   document = document;
-  // Nothing is laid out here: a field is seen unless hidden.
-  visible = (element: HTMLElement) => !element.closest("[hidden]");
+  visible = visible;
+  page = "page-1";
   time = 1_000_000;
   timers: { at: number; run: () => void }[] = [];
-  /** Each question: whether it asked for the password. */
-  questions: boolean[] = [];
-  /** What the vault daemon answers. */
-  answer: (password: boolean) => AgentFillAnswer = () => NOTHING;
+  isRunning = false;
+  starts = 0;
+  started = false;
+  reports: ViewReport[] = [];
+  orders: AgentOrder[] = [];
 
-  ask(password: boolean): Promise<AgentFillAnswer> {
-    this.questions.push(password);
-    return Promise.resolve(this.answer(password));
+  running(): Promise<boolean> {
+    return Promise.resolve(this.isRunning);
+  }
+
+  start(): Promise<boolean> {
+    this.starts++;
+    return Promise.resolve(this.started);
+  }
+
+  report(report: ViewReport): Promise<AgentOrder> {
+    this.reports.push(report);
+    return Promise.resolve(this.orders.shift() ?? { do: "wait" });
   }
 
   now(): number {
@@ -31,244 +152,171 @@ class TestFrame implements AgentFrame {
     this.timers.push({ at: this.time + ms, run });
   }
 
-  /** Moves the clock, running what is due, and lets answers arrive. */
+  /** Moves the clock in small steps, running what is due, and lets answers arrive. */
   async pass(ms: number): Promise<void> {
-    this.time += ms;
-    for (;;) {
-      const due = this.timers.filter((timer) => timer.at <= this.time);
-      if (due.length === 0) break;
-      this.timers = this.timers.filter((timer) => timer.at > this.time);
-      for (const timer of due) timer.run();
-      // Several turns: the answer, then what it starts.
-      for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    const until = this.time + ms;
+    while (this.time < until) {
+      this.time = Math.min(until, this.time + 50);
+      for (;;) {
+        const due = this.timers.filter((timer) => timer.at <= this.time);
+        if (due.length === 0) break;
+        this.timers = this.timers.filter((timer) => timer.at > this.time);
+        for (const timer of due) timer.run();
+        for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+      }
     }
     for (let turn = 0; turn < 5; turn++) await Promise.resolve();
   }
 }
 
-const field = (id: string) => document.getElementById(id) as HTMLInputElement;
+const SIGN_IN = `<form id="f">
+  <input id="u" autocomplete="username"><input type="password" id="p">
+  <button id="go">Sign in</button></form>`;
 
-/** Ends the listeners of a test. */
-let listening = new AbortController();
-
-const approved = (username: string, secret: string) => (password: boolean) => ({
-  filled: true,
-  username,
-  password: password ? secret : "",
+describe("a page where ZeroPass may start", () => {
+  it("asks to start once for a sign-in form that shows, at least two seconds apart", async () => {
+    const frame = new TestFrame();
+    document.body.innerHTML = `<p>Loading</p>`;
+    const agent = new AgentPage(frame);
+    await agent.begin();
+    await frame.pass(5000);
+    expect(frame.starts).toBe(0);
+    document.body.innerHTML = SIGN_IN;
+    agent.changed();
+    await frame.pass(QUIET_MS);
+    expect(frame.starts).toBe(1);
+    // The same form: not again; unless the vault daemon says it may start.
+    agent.changed();
+    await frame.pass(5000);
+    expect(frame.starts).toBe(1);
+    agent.approved();
+    await frame.pass(QUIET_MS);
+    expect(frame.starts).toBe(2);
+    expect(agent.signingIn).toBe(false);
+    // Started: ZeroPass opens its page in the tab; this one asks no more.
+    frame.started = true;
+    agent.approved();
+    await frame.pass(2500);
+    expect(frame.starts).toBe(3);
+    agent.approved();
+    await frame.pass(5000);
+    expect(frame.starts).toBe(3);
+    expect(frame.reports).toEqual([]);
+  });
 });
 
-/** What the page's own handlers see in the password field, by event. */
-function pageSees(): Record<string, string> {
-  const seen: Record<string, string> = {};
-  for (const type of ["click", "keydown", "submit"]) {
-    document.addEventListener(type, () => (seen[type] = field("p")?.value ?? ""), { signal: listening.signal });
-  }
-  return seen;
-}
-
-describe("filling for an AI agent", () => {
+describe("a page where ZeroPass signs in", () => {
   let frame: TestFrame;
-  let filler: AgentFiller;
+  let agent: AgentPage;
 
-  beforeEach(() => {
-    document.body.innerHTML = `<form id="login">
-      <input type="email" id="u" autocomplete="username">
-      <input type="password" id="p">
-      <button type="button" id="show" aria-label="Show password">👁</button>
-      <button type="button" id="go">Sign in</button>
-    </form>
-    <form id="other"><input id="search"><button type="button" id="find">Search</button></form>`;
+  async function begin(html: string): Promise<void> {
+    document.body.innerHTML = html;
     frame = new TestFrame();
-    filler = new AgentFiller(frame);
-    listening = new AbortController();
-    filler.listen(window, listening.signal);
-  });
+    frame.isRunning = true;
+    agent = new AgentPage(frame);
+    await agent.begin();
+  }
 
-  afterEach(() => listening.abort());
-
-  it("fills the user name and a stand-in, and the password as the form is sent", async () => {
-    const seen = pageSees();
-    let typed = "";
-    field("p").addEventListener("input", () => (typed = field("p").value));
-    frame.answer = approved("alice", SECRET);
-    filler.check();
-    await frame.pass(1000);
-    expect(frame.questions).toEqual([true]);
-    expect(field("u").value).toBe("alice");
-    expect(field("p").value).toBe(STAND_IN);
-    // The page was told, as if typed: its sign-in button may wait for a value.
-    expect(typed).toBe(STAND_IN);
-    expect(filler.standsIn(field("p"))).toBe(true);
-    expect(filler.filling).toBe(false);
-
-    // Showing the password, or another form's button, sends nothing.
-    field("show").click();
-    field("find").click();
-    expect(field("p").value).toBe(STAND_IN);
-    // The agent signs in: the page's own handler gets the password.
-    field("go").click();
-    expect(seen.click).toBe(SECRET);
-    expect(typed).toBe(SECRET);
-    expect(filler.standsIn(field("p"))).toBe(false);
-
-    // The page keeps changing: the same form is not asked about again.
-    filler.check();
-    filler.check(true);
-    await frame.pass(10_000);
-    expect(frame.questions).toEqual([true]);
-  });
-
-  it("puts the password in when Enter or a submit event sends the form", async () => {
-    const seen = pageSees();
-    frame.answer = approved("alice", SECRET);
-    filler.check();
-    await frame.pass(1000);
-    // Enter in another form's field sends nothing.
-    field("search").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    expect(field("p").value).toBe(STAND_IN);
-    field("u").dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
-    expect(field("p").value).toBe(STAND_IN);
-    field("u").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    expect(seen.keydown).toBe(SECRET);
-
-    // Another approval; the form sent by a script.
-    document.body.innerHTML = `<form id="login2"><input type="password" id="p"></form>`;
-    filler.check(true);
-    await frame.pass(AGENT_ASK_MS);
-    expect(field("p").value).toBe(STAND_IN);
-    document.getElementById("login2")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    expect(seen.submit).toBe(SECRET);
-  });
-
-  it("leaves what the agent typed, and forgets the password after two minutes", async () => {
-    frame.answer = approved("alice", SECRET);
-    filler.check();
-    await frame.pass(1000);
-    // The agent typed over the stand-in: what it typed is sent.
-    field("p").value = "typed by the agent";
-    field("go").click();
-    expect(field("p").value).toBe("typed by the agent");
-    expect(filler.standsIn(field("p"))).toBe(false);
-
-    // Back to the stand-in, but too late.
-    field("p").value = STAND_IN;
-    await frame.pass(HOLD_MS);
-    field("go").click();
-    expect(field("p").value).toBe(STAND_IN);
-  });
-
-  it("finds the field again where the page drew it anew", async () => {
-    const seen = pageSees();
-    frame.answer = approved("alice", SECRET);
-    filler.check();
-    await frame.pass(1000);
-    // Like a framework that renders the form again, keeping its values.
-    const form = document.getElementById("login") as HTMLFormElement;
-    form.innerHTML = `<input type="email" id="u" value="alice"><input type="password" id="p"><button type="button" id="go">Sign in</button>`;
-    field("p").value = STAND_IN;
-    field("go").click();
-    expect(seen.click).toBe(SECRET);
-  });
-
-  it("keeps the stand-in short enough for the field", async () => {
-    field("p").maxLength = 8;
-    frame.answer = approved("alice", SECRET);
-    filler.check();
-    await frame.pass(1000);
-    expect(field("p").value).toBe(STAND_IN.slice(0, 8));
-    field("go").click();
-    expect(field("p").value).toBe(SECRET);
-  });
-
-  it("asks a form again only once the approval is there, and not more than every two seconds", async () => {
-    filler.check();
-    await frame.pass(1000);
-    expect(frame.questions).toEqual([true]);
-    expect(field("p").value).toBe("");
-    // The page changes: nothing new to ask.
-    filler.check();
-    await frame.pass(10_000);
-    expect(frame.questions).toEqual([true]);
-
-    // The page's logins say an approval is there.
-    frame.answer = approved("alice", SECRET);
-    filler.check(true);
-    await frame.pass(300);
-    expect(frame.questions).toEqual([true, true]);
-    expect(field("p").value).toBe(STAND_IN);
-
-    // Right after a question, the next waits.
-    document.body.innerHTML = `<form><input type="password" id="again"></form>`;
-    filler.check(true);
-    await frame.pass(AGENT_ASK_MS - 1);
-    expect(frame.questions).toHaveLength(2);
-    await frame.pass(1);
-    expect(frame.questions).toEqual([true, true, true]);
-    expect(field("again").value).toBe(STAND_IN);
-  });
-
-  it("fills the user name on a first step, and the password when its field shows", async () => {
-    document.body.innerHTML = `<form id="steps">
-      <input type="email" id="u" autocomplete="username">
-      <input type="password" id="p" hidden>
-      <button type="button" id="go">Sign in</button>
-    </form>`;
-    const seen = pageSees();
-    frame.answer = approved("alice", SECRET);
-    filler.check();
-    await frame.pass(1000);
-    expect(frame.questions).toEqual([false]);
-    expect(field("u").value).toBe("alice");
-    expect(field("p").value).toBe("");
-
-    // Next: the password field shows in the same form.
-    field("p").hidden = false;
-    filler.check();
-    await frame.pass(AGENT_ASK_MS);
-    expect(frame.questions).toEqual([false, true]);
-    expect(field("p").value).toBe(STAND_IN);
-    field("go").click();
-    expect(seen.click).toBe(SECRET);
-  });
-
-  it("asks nothing where there is no login form", async () => {
-    document.body.innerHTML = `<form><input type="search" name="q"><input type="text" name="comment"></form>`;
-    filler.check(true);
-    await frame.pass(10_000);
-    expect(frame.questions).toEqual([]);
-  });
-
-  it("fills nothing into a form that went away while ZeroPass answered", async () => {
-    let answer: (value: AgentFillAnswer) => void = () => undefined;
-    frame.ask = (password) => {
-      frame.questions.push(password);
-      return new Promise((resolve) => (answer = resolve));
-    };
-    filler.check();
-    await frame.pass(1000);
-    expect(frame.questions).toEqual([true]);
-    // Replaced by another form, of a text field where the password was.
-    document.body.innerHTML = `<form><input type="email" id="u2" autocomplete="username"><input type="text" id="t"></form>`;
-    filler.check();
-    answer({ filled: true, username: "alice", password: SECRET });
-    await frame.pass(0);
-    expect(field("u2").value).toBe("");
-    expect(field("t").value).toBe("");
-    // The change while it asked is looked at afterwards.
-    await frame.pass(AGENT_ASK_MS);
-    expect(frame.questions).toEqual([true, false]);
-  });
-
-  it("puts a password only into a password field", async () => {
-    document.body.innerHTML = `<form><input type="email" id="u" autocomplete="username"><button>Next</button></form>`;
-    // An answer with a password, where the form has none, fills the user name only.
-    frame.answer = () => ({ filled: true, username: "alice", password: SECRET });
-    filler.check();
-    await frame.pass(1000);
-    expect(field("u").value).toBe("alice");
-    document.querySelector("button")?.click();
-    for (const input of Array.from(document.querySelectorAll("input"))) {
-      expect(input.value).not.toContain(SECRET);
+  it("tells what the page shows once it settled, then fills in and sends", async () => {
+    await begin(SIGN_IN);
+    expect(agent.signingIn).toBe(true);
+    // A page that keeps changing is waited for.
+    for (let tick = 0; tick < 4; tick++) {
+      await frame.pass(300);
+      agent.changed(false);
     }
+    expect(frame.reports).toEqual([]);
+    frame.orders.push({ do: "fill", username: "alice", password: SECRET });
+    await frame.pass(QUIET_MS + 100);
+    expect(frame.reports).toEqual([{ page: "page-1", view: "signin", stuck: false, unsent: false, link: "" }]);
+    expect([field("u").value, field("p").value]).toEqual(["alice", SECRET]);
+    expect(submitted).toEqual(["f"]);
+
+    // The site took it: the form goes; the page shows nothing to sign in to
+    // for three seconds, and is told so.
+    document.body.innerHTML = `<h1>Welcome</h1><a href="/logout">Log out</a>`;
+    agent.changed();
+    frame.orders.push({ do: "stop" });
+    await frame.pass(QUIET_MS + NONE_MS - 500);
+    expect(frame.reports).toHaveLength(1);
+    await frame.pass(1000);
+    expect(frame.reports.at(-1)).toEqual({ page: "page-1", view: "none", stuck: false, unsent: false, link: "" });
+    expect(agent.signingIn).toBe(false);
+  });
+
+  it("waits for the page to load, and for a form drawn late", async () => {
+    await begin(`<p>Loading</p>`);
+    await frame.pass(LOAD_MS + QUIET_MS + 1000);
+    document.body.innerHTML = SIGN_IN;
+    agent.changed();
+    await frame.pass(QUIET_MS + 100);
+    expect(frame.reports.map((report) => report.view)).toEqual(["signin"]);
+  });
+
+  it("tells a link to sign in, on a page without a sign-in form", async () => {
+    await begin(`<h1>Example</h1><a href="/login">Log in</a>`);
+    await frame.pass(LOAD_MS + NONE_MS + 500);
+    expect(frame.reports).toEqual([
+      { page: "page-1", view: "none", stuck: false, unsent: false, link: new URL("/login", document.baseURI).href },
+    ]);
+  });
+
+  it("tells a form that stays ten seconds after it was sent", async () => {
+    await begin(SIGN_IN);
+    frame.orders.push({ do: "fill", username: "alice", password: SECRET });
+    await frame.pass(LOAD_MS + 100);
+    expect(frame.reports).toHaveLength(1);
+    // A page that is going to another is not judged meanwhile.
+    agent.leave();
+    await frame.pass(STUCK_MS - 200);
+    expect(frame.reports).toHaveLength(1);
+    await frame.pass(500);
+    expect(frame.reports.at(-1)).toMatchObject({ view: "signin", stuck: true });
+    // Told to empty the fields: they are.
+    agent.clear();
+    expect([field("u").value, field("p").value]).toEqual(["", ""]);
+    expect(agent.signingIn).toBe(false);
+  });
+
+  it("tells the next step as soon as the form changes", async () => {
+    await begin(`<form id="f"><input type="email" id="u" name="email"><button id="go">Next</button></form>`);
+    // (An e-mail field takes an address: the browser checks it before the form goes.)
+    frame.orders.push({ do: "fill", username: "alice@example.com", password: "" });
+    await frame.pass(LOAD_MS + 100);
+    expect(field("u").value).toBe("alice@example.com");
+    // The password field shows in the same form.
+    field("u").insertAdjacentHTML("afterend", `<input type="password" id="p">`);
+    agent.changed();
+    frame.orders.push({ do: "fill", username: "alice@example.com", password: SECRET });
+    await frame.pass(QUIET_MS + 300);
+    expect(frame.reports.map((report) => report.view)).toEqual(["username", "signin"]);
+    expect(field("p").value).toBe(SECRET);
+    expect(submitted).toEqual(["f", "f"]);
+
+    // Then a one-time code.
+    document.body.innerHTML = `<form id="c"><input id="code" autocomplete="one-time-code" maxlength="6"><button>Verify</button></form>`;
+    agent.changed();
+    frame.orders.push({ do: "code", code: "123456" });
+    await frame.pass(QUIET_MS + 300);
+    expect(frame.reports.at(-1)?.view).toBe("code");
+    expect(field("code").value).toBe("123456");
+    expect(submitted).toEqual(["f", "f", "c"]);
+  });
+
+  it("empties a form it cannot send, and tells so", async () => {
+    await begin(`<div><input id="u" autocomplete="username"><input type="password" id="p"></div>`);
+    frame.orders.push({ do: "fill", username: "alice", password: SECRET });
+    await frame.pass(LOAD_MS + 100);
+    expect(frame.reports.at(-1)).toMatchObject({ view: "signin", unsent: true });
+    expect([field("u").value, field("p").value]).toEqual(["", ""]);
+  });
+
+  it("does nothing more once emptied, whatever comes", async () => {
+    await begin(SIGN_IN);
+    agent.clear();
+    frame.orders.push({ do: "fill", username: "alice", password: SECRET });
+    await frame.pass(LOAD_MS + 5000);
+    expect(field("p").value).toBe("");
+    expect(frame.reports).toEqual([]);
   });
 });

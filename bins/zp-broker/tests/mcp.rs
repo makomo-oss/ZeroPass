@@ -448,7 +448,7 @@ fn the_user_approves_and_the_agent_learns_it() {
     assert!(!wrong.status.success());
     let approved = cli(&vault, &["agent", "approve", &request], &[PASSWORD]);
     assert!(
-        approved.starts_with("approved: ZeroPass fills in GitHub · alice once"),
+        approved.starts_with("approved: ZeroPass signs in with GitHub · alice once"),
         "{approved}"
     );
 

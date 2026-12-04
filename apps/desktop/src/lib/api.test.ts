@@ -71,6 +71,7 @@ describe("the audit log of AI sign-ins", () => {
     decided_here: false,
     ended_ms: 0,
     remaining_ms: 0,
+    failure: "",
     revocable: false,
     ...fields,
   });
@@ -79,11 +80,25 @@ describe("the audit log of AI sign-ins", () => {
     expect(agentOutcome(record({ remaining_ms: 5000 }))).toBe("Waits for an answer");
     expect(agentOutcome(record({}))).toBe("Not answered in time");
     expect(agentOutcome(record({ state: "approved", decided_ms: 2, decided_here: true, decided_by: "Desk" }))).toBe(
-      "Approved here, not used yet",
+      "Approved here, not started yet",
     );
-    expect(agentOutcome(record({ state: "used", decided_ms: 2, decided_by: "Phone" }))).toBe("Approved on Phone, used");
+    expect(agentOutcome(record({ state: "signing_in", decided_ms: 2, decided_by: "Phone" }))).toBe(
+      "Approved on Phone; ZeroPass is signing in",
+    );
+    expect(agentOutcome(record({ state: "signed_in", decided_ms: 2, decided_here: true }))).toBe(
+      "Approved here; ZeroPass signed in",
+    );
+    expect(agentOutcome(record({ state: "failed", decided_ms: 2, decided_here: true, failure: "needs_user" }))).toBe(
+      "Approved here; ZeroPass could not sign in: a step only you can take",
+    );
+    expect(agentOutcome(record({ state: "failed", failure: "something new" }))).toBe(
+      "Approved; ZeroPass could not sign in: the site did not accept it",
+    );
+    expect(agentOutcome(record({ state: "used", decided_ms: 2, decided_by: "Phone" }))).toBe(
+      "Approved on Phone, filled in",
+    );
     expect(agentOutcome(record({ state: "expired", decided_ms: 2, decided_by: "Phone" }))).toBe(
-      "Approved on Phone, not used in time",
+      "Approved on Phone, not started in time",
     );
     expect(agentOutcome(record({ state: "expired" }))).toBe("Not answered in time");
     expect(agentOutcome(record({ state: "denied", decided_ms: 2, decided_here: true }))).toBe("Denied here");

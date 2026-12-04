@@ -64,7 +64,7 @@ export function isUsernameField(input: HTMLInputElement): boolean {
 }
 
 /** Every input of `root`, in document order, open shadow roots included. */
-function inputs(root: Document | ShadowRoot | Element): HTMLInputElement[] {
+export function inputs(root: Document | ShadowRoot | Element): HTMLInputElement[] {
   const found: HTMLInputElement[] = [];
   const walk = (node: Document | ShadowRoot | Element) => {
     for (const element of Array.from(node.querySelectorAll("*"))) {

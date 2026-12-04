@@ -120,9 +120,10 @@ private fun WaitingRequest(model: VaultModel, request: AgentRequestInfo, leftMs:
             Detail("Requested on") { Text(request.requestedOn) }
             Detail("Expires in") { Text(minutes(leftMs), fontFamily = FontFamily.Monospace) }
             Text(
-                "If you approve, ZeroPass fills this login's user name and password into the sign-in page of this site, " +
-                    "once, within 2 minutes. The AI does not see the password. After signing in, the AI can use your " +
-                    "account on this site.",
+                "If you approve, ZeroPass signs in to this site for the AI, once, within 2 minutes: in the AI's " +
+                    "browser, it opens the sign-in page, fills in this login's user name and password, sends them and " +
+                    "checks that it worked. If the site asks for a one-time code, ZeroPass asks you again first. The AI " +
+                    "is not given the password. After signing in, the AI can use your account on this site.",
             )
             Text("Approve only if you asked an AI agent to sign in just now.", fontWeight = FontWeight.SemiBold)
             if (!hardware) SecretField(password, { password = it }, "Master password", "agent-password")
@@ -153,16 +154,20 @@ private fun Detail(label: String, value: @Composable () -> Unit) {
     }
 }
 
-/** How long after it was made a request may still be open: 2 minutes to answer, 2 to use the approval. */
-private const val OPEN_FOR_MS = 4 * 60_000L
+/**
+ * How long after it was made a request may still be open: 2 minutes to
+ * answer, 2 to start signing in, 3 to sign in.
+ */
+private const val OPEN_FOR_MS = 7 * 60_000L
 
 /**
  * Whether revoking a request may still end something: it was approved (or
- * answered here, which may be an approval) and its device may not have used
- * it yet (docs/spec/broker.md §8.3).
+ * answered here, which may be an approval) and its device may not have
+ * signed in yet (docs/spec/broker.md §8.3).
  */
 private fun revocable(request: AgentRequestInfo, now: Long): Boolean {
     val answered = request.state == AgentState.APPROVED ||
+        request.state == AgentState.SIGNING_IN ||
         (request.state == AgentState.PENDING && request.decidedMs != 0UL)
     return answered && now < request.requestedMs.toLong() + OPEN_FOR_MS
 }
@@ -203,6 +208,16 @@ private fun minutes(ms: Long): String {
     return "%d:%02d".format(seconds / 60, seconds % 60)
 }
 
+/** Why ZeroPass could not sign in, in a few words (docs/spec/broker.md §7.4). */
+private fun failureWords(failure: String): String = when (failure) {
+    "no_form" -> "no sign-in page found"
+    "needs_user" -> "a step only you can take"
+    "not_sent" -> "the form could not be sent"
+    "left" -> "the tab was closed"
+    "timeout" -> "it took too long"
+    else -> "the site did not accept it"
+}
+
 private fun outcome(request: AgentRequestInfo, leftMs: Long): String {
     val by = when {
         request.decidedHere -> " here"
@@ -215,8 +230,11 @@ private fun outcome(request: AgentRequestInfo, leftMs: Long): String {
             leftMs <= 0 -> "Not answered in time"
             else -> "Waits"
         }
-        AgentState.APPROVED -> "Approved$by"
-        AgentState.USED -> "Approved$by, used"
+        AgentState.APPROVED -> "Approved$by, not started yet"
+        AgentState.SIGNING_IN -> "Approved$by; ZeroPass is signing in"
+        AgentState.SIGNED_IN -> "Approved$by; ZeroPass signed in"
+        AgentState.FAILED -> "Approved$by; ZeroPass could not sign in: ${failureWords(request.failure)}"
+        AgentState.USED -> "Approved$by, filled in"
         AgentState.DENIED -> "Denied$by"
         AgentState.EXPIRED -> "Expired"
         AgentState.CANCELLED -> "Cancelled by the agent"

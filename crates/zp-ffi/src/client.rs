@@ -242,13 +242,19 @@ pub enum DeviceState {
 pub enum AgentState {
     /// Waits for an answer.
     Pending,
-    /// Approved, not used yet.
+    /// Approved; ZeroPass has not started to sign in yet.
     Approved,
-    /// The login was filled in.
+    /// ZeroPass is signing in, in the agent's browser.
+    SigningIn,
+    /// ZeroPass signed in.
+    SignedIn,
+    /// ZeroPass could not sign in (see the request's `failure`).
+    Failed,
+    /// The login was filled in (by ZeroPass 0.1; old records only).
     Used,
     /// The user denied it.
     Denied,
-    /// Not answered, or not used, in time.
+    /// Not answered, or not started, in time.
     Expired,
     /// The agent took it back.
     Cancelled,
@@ -261,6 +267,9 @@ impl AgentState {
         match proto::AgentState::try_from(state) {
             Ok(proto::AgentState::Pending) => Self::Pending,
             Ok(proto::AgentState::Approved) => Self::Approved,
+            Ok(proto::AgentState::SigningIn) => Self::SigningIn,
+            Ok(proto::AgentState::SignedIn) => Self::SignedIn,
+            Ok(proto::AgentState::Failed) => Self::Failed,
             Ok(proto::AgentState::Used) => Self::Used,
             Ok(proto::AgentState::Denied) => Self::Denied,
             Ok(proto::AgentState::Cancelled) => Self::Cancelled,
@@ -300,6 +309,9 @@ pub struct AgentRequestInfo {
     pub decided_by: String,
     /// Whether this device approved or denied it.
     pub decided_here: bool,
+    /// Why ZeroPass could not sign in, if it could not
+    /// (`docs/spec/broker.md` §7.4).
+    pub failure: String,
 }
 
 /// A device of the vault.
@@ -1028,5 +1040,6 @@ fn agent_request_info(state: &proto::AgentRequestState, names: &DeviceNames) -> 
         decided_ms: state.decided_ms,
         decided_by: names.of(&state.decided_by),
         decided_here: mine(&state.decided_by),
+        failure: state.failure.clone(),
     }
 }

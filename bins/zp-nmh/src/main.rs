@@ -179,15 +179,82 @@ fn answer(daemon: &mut Daemon, request: Request) -> Result<Answer, Failure> {
                 _ => Err(unexpected()),
             }
         }
+        Request::AgentStart { origin, top } => {
+            let start = proto::BridgeAgentStart {
+                origin,
+                top_origin: top,
+            };
+            match daemon.call(request::Body::BridgeAgentStart(start))? {
+                response::Body::BridgeAgentRun(run) => Ok(Answer::AgentRun {
+                    request: hex(&run.request_id),
+                    url: run.url,
+                }),
+                response::Body::Done(_) => Ok(Answer::Done {}),
+                _ => Err(unexpected()),
+            }
+        }
+        Request::AgentNext { request, link } => {
+            let next = proto::BridgeAgentNext {
+                request_id: parse_id(&request)?,
+                link,
+            };
+            match daemon.call(request::Body::BridgeAgentNext(next))? {
+                response::Body::BridgeAgentRun(run) => Ok(Answer::AgentRun {
+                    request: hex(&run.request_id),
+                    url: run.url,
+                }),
+                response::Body::Done(_) => Ok(Answer::Done {}),
+                _ => Err(unexpected()),
+            }
+        }
+        Request::AgentTotp {
+            origin,
+            top,
+            request,
+        } => {
+            let request_id = parse_id(&request)?;
+            // Windows Hello asks the user for the code, as for the
+            // extension's codes.
+            let _agent = zp_client::KeyAgent::start(&daemon.vault, KeyStoreChoice::Platform)
+                .map_err(|error| Failure::from_client(&error))?;
+            let totp = proto::BridgeAgentTotp {
+                request_id,
+                origin,
+                top_origin: top,
+            };
+            match daemon.call(request::Body::BridgeAgentTotp(totp))? {
+                response::Body::TotpCode(reply) => Ok(Answer::Code {
+                    code: Zeroizing::new(reply.code.clone()),
+                }),
+                _ => Err(unexpected()),
+            }
+        }
+        Request::AgentEnd {
+            request,
+            signed_in,
+            failure,
+        } => {
+            let end = proto::BridgeAgentEnd {
+                request_id: parse_id(&request)?,
+                signed_in,
+                failure,
+            };
+            match daemon.call(request::Body::BridgeAgentEnd(end))? {
+                response::Body::Done(_) => Ok(Answer::Done {}),
+                _ => Err(unexpected()),
+            }
+        }
         Request::AgentFill {
             origin,
             top,
             password,
+            request,
         } => {
             let fill = proto::BridgeAgentFill {
                 origin,
                 top_origin: top,
                 password,
+                request_id: parse_id(&request)?,
             };
             match daemon.call(request::Body::BridgeAgentFill(fill))? {
                 response::Body::BridgeCredential(credential) => Ok(Answer::AgentFill {

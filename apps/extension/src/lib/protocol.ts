@@ -2,6 +2,7 @@
 // and the bridge zp-nmh (docs/spec/extension.md §3.3).
 
 import type { AssertedCredential, CreatedCredential, CreateRequest, GetRequest } from "./webauthn-json";
+import type { ViewReport } from "./agent";
 import type { PasskeyChoiceView } from "./passkey-dialog";
 
 /** The bridge's name (docs/spec/extension.md §3.1). */
@@ -41,7 +42,9 @@ export type Ask =
   | { kind: "find" }
   | { kind: "fill"; item: string }
   | { kind: "totp"; item: string }
-  | { kind: "agent_fill"; password: boolean }
+  | { kind: "agent_page"; page: string }
+  | { kind: "agent_start"; page: string }
+  | { kind: "agent_view"; report: ViewReport }
   | { kind: "typed_username"; username: string }
   | { kind: "submitted"; username: string; password: string }
   | { kind: "pending" }
@@ -79,20 +82,9 @@ export type TotpAnswer =
 export interface FindAnswer {
   state: PageState;
   logins: Login[];
-  /** Whether an approved sign-in request of an AI agent may fill this frame. */
+  /** Whether ZeroPass may start to sign in for an AI agent in this frame's tab. */
   agent?: boolean;
   message?: string;
-}
-
-/**
- * What an approved sign-in request of an AI agent fills in
- * (docs/spec/extension.md §12): nothing unless `filled`; the password only
- * if the form has a password field.
- */
-export interface AgentFillAnswer {
-  filled: boolean;
-  username: string;
-  password: string;
 }
 
 export type FillAnswer =
@@ -100,7 +92,7 @@ export type FillAnswer =
   | { ok: false; state: PageState; message: string };
 
 /** Sent by the background to a page's top frame. */
-export type Order = { kind: "fill_now"; item: string } | { kind: "find_now" };
+export type Order = { kind: "fill_now"; item: string } | { kind: "find_now" } | { kind: "agent_clear" };
 
 /** An error the bridge reports: the daemon's code, or the bridge's own. */
 export interface BridgeError {

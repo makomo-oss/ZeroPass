@@ -51,6 +51,9 @@ fn state_name(state: i32) -> &'static str {
     match AgentState::try_from(state) {
         Ok(AgentState::Pending) => "pending",
         Ok(AgentState::Approved) => "approved",
+        Ok(AgentState::SigningIn) => "signing_in",
+        Ok(AgentState::SignedIn) => "signed_in",
+        Ok(AgentState::Failed) => "failed",
         Ok(AgentState::Used) => "used",
         Ok(AgentState::Denied) => "denied",
         Ok(AgentState::Expired) => "expired",
@@ -300,8 +303,9 @@ pub(crate) async fn agent_outcome(
 }
 
 /// How long after it was made a request may still be open somewhere: two
-/// minutes to answer it, two more to use the approval (§5.2).
-const OPEN_FOR_MS: u64 = 4 * 60_000;
+/// minutes to answer it, two more to start signing in, three to sign in
+/// (§5.2).
+const OPEN_FOR_MS: u64 = 7 * 60_000;
 
 /// One record of the audit log (§8.3), as the "AI sign-ins" screen shows it.
 /// No secret.
@@ -325,7 +329,9 @@ pub(crate) struct AgentRecord {
     decided_here: bool,
     ended_ms: u64,
     remaining_ms: u64,
-    /// Whether it may still wait or be approved and unused, so that
+    /// Why signing in failed, if it did (§7.4).
+    failure: String,
+    /// Whether it may still wait, be approved or be signing in, so that
     /// revoking it may end something.
     revocable: bool,
 }
@@ -388,7 +394,8 @@ impl AgentRecord {
             decided_here: mine(&record.decided_by),
             ended_ms: record.ended_ms,
             remaining_ms: record.remaining_ms,
-            revocable: matches!(state, "pending" | "approved")
+            failure: record.failure.clone(),
+            revocable: matches!(state, "pending" | "approved" | "signing_in")
                 && (record.remaining_ms > 0 || (!mine(&record.device_id) && open_somewhere)),
         }
     }
@@ -539,9 +546,12 @@ mod tests {
         );
         assert!(shown.revocable);
         // Ended, or run out here: nothing to revoke.
+        assert!(record(AgentState::SigningIn, &here, 100_000, 200_000).revocable);
         assert!(!record(AgentState::Used, &here, 0, 30_000).revocable);
+        assert!(!record(AgentState::SignedIn, &here, 0, 30_000).revocable);
+        assert!(!record(AgentState::Failed, &here, 0, 30_000).revocable);
         assert!(!record(AgentState::Approved, &here, 0, 30_000).revocable);
-        // Another device's: open there until four minutes after it was made.
+        // Another device's: open there until seven minutes after it was made.
         assert!(record(AgentState::Pending, &phone, 0, 200_000).revocable);
         assert!(!record(AgentState::Pending, &phone, 0, OPEN_FOR_MS).revocable);
         // A device the vault does not know, by the start of its identifier.

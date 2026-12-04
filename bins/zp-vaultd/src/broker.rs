@@ -11,8 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use zp_crypto::{DomainId, ItemId, Password};
 use zp_ipc::proto::{self, ErrorCode, response};
-use zp_origin::{Match, Origin};
-use zp_vault::model::{AgentDecision, AgentRequest, AgentState, AgentVerdict, Content};
+use zp_origin::{Match, Origin, PageAddress};
+use zp_vault::model::{AgentDecision, AgentRequest, AgentState, AgentVerdict, Content, Login};
 use zp_vault::{Clock, Vault, VaultError};
 
 use crate::convert::{self, vault_error};
@@ -20,8 +20,10 @@ use crate::service::{Reply, log};
 
 /// How long a request waits for the user's answer.
 pub(crate) const ANSWER_MS: u64 = 2 * 60 * 1000;
-/// How long an approval may wait to be used.
+/// How long an approval may wait for ZeroPass to start signing in.
 pub(crate) const GRANT_MS: u64 = 2 * 60 * 1000;
+/// How long ZeroPass may take to sign in, once it started (§5.2).
+pub(crate) const RUN_MS: u64 = 3 * 60 * 1000;
 /// How long no new request is taken after one ended without an approval.
 pub(crate) const COOL_DOWN_MS: u64 = 60 * 1000;
 /// The window of the hourly limits.
@@ -37,6 +39,109 @@ const APPROVER_MS: u64 = 3000;
 const AGENT_NAME_CHARS: usize = 48;
 /// How many ended requests are kept, for their state to be asked for.
 const ENDED_KEPT: usize = 64;
+/// What in the path of a page says that it does something other than sign
+/// in (§7.2): an approval to sign in is not to be spent there.
+const ACTION_WORDS: &[&str] = &[
+    "delete",
+    "remove",
+    "deactivat",
+    "destroy",
+    "close",
+    "cancel",
+    "terminat",
+    "password",
+    "passwd",
+    "reset",
+    "change",
+    "security",
+    "setting",
+    "preference",
+    "billing",
+    "payment",
+    "checkout",
+    "transfer",
+    "withdraw",
+    "2fa",
+    "mfa",
+    "otp",
+    "token",
+    "apikey",
+    "api-key",
+    "api_key",
+    "sudo",
+    "reauth",
+    "re-auth",
+    "confirm",
+    "verify",
+    "admin",
+    "logout",
+    "log-out",
+    "signout",
+    "sign-out",
+    "unsubscribe",
+    "oauth",
+    "authorize",
+    "consent",
+];
+/// Why ZeroPass could not sign in, as the extension may tell it (§7.4).
+const FAILURES: &[&str] = &[
+    "no_form",
+    "rejected",
+    "needs_user",
+    "not_sent",
+    "left",
+    "timeout",
+];
+
+/// Whether the path of a page says that it does something other than sign
+/// in (§7.2).
+fn acts(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    ACTION_WORDS.iter().any(|word| path.contains(word))
+}
+
+/// The page an agent named, if it may be opened to sign in (§7.2, 3): of
+/// the request's very origin, not its first page, nothing in its path that
+/// does something else. Without its query and fragment.
+fn named_page(text: &str, origin: &Origin) -> Option<String> {
+    let page = PageAddress::parse(text, false).ok()?;
+    (page.origin == *origin && page.path != "/" && !acts(&page.path)).then_some(page.url)
+}
+
+/// Where the login was saved for the request's origin (§7.2, 1): its first
+/// URL of that very origin, else its first of the same site. Without the
+/// fragment.
+fn saved_page(login: &Login, origin: &Origin) -> Option<String> {
+    let first = |level: Match| {
+        login
+            .urls
+            .iter()
+            .find(|url| origin.matches(url) == Some(level))
+    };
+    let url = first(Match::Exact).or_else(|| first(Match::Site))?;
+    PageAddress::parse(url, true).ok().map(|page| page.url)
+}
+
+/// A link to sign in that the saved page shows, if it may be followed
+/// (§7.2, 2): to a page the login matches, nothing in its path that does
+/// something else. Without the fragment.
+fn sign_in_link(text: &str, login: &Login) -> Option<String> {
+    let page = PageAddress::parse(text, true).ok()?;
+    let matches = page
+        .origin
+        .best_match(login.urls.iter().map(String::as_str))
+        .is_some();
+    (matches && !acts(&page.path)).then_some(page.url)
+}
+
+/// What the extension said went wrong, as it is recorded (§7.4).
+fn failure_of(text: &str) -> &'static str {
+    FAILURES
+        .iter()
+        .find(|known| **known == text)
+        .copied()
+        .unwrap_or("rejected")
+}
 
 /// The name an agent gives itself, as it may be shown (§6.1): ASCII letters,
 /// digits, spaces and a few signs, at most 48 of them; `unknown` if nothing
@@ -146,6 +251,7 @@ fn deadline(record: &AgentRequest) -> Option<u64> {
     match record.state() {
         AgentState::Pending => Some(record.requested_ms.saturating_add(ANSWER_MS)),
         AgentState::Approved => Some(record.decided_ms.saturating_add(GRANT_MS)),
+        AgentState::SigningIn => Some(record.started_ms.saturating_add(RUN_MS)),
         _ => None,
     }
 }
@@ -238,7 +344,7 @@ impl Recorded {
             _ => (record.decided_ms, record.decided_by.clone()),
         };
         let pending = record.state() == AgentState::Pending;
-        let open = pending || record.state() == AgentState::Approved;
+        let open = !record.state().is_final();
         let (state, ended_ms) = match (&self.decided, &self.revoked) {
             (Some(decision), _) if pending && decision.verdict() == AgentVerdict::Deny => {
                 (AgentState::Denied as i32, decision.decided_ms)
@@ -261,6 +367,7 @@ impl Recorded {
             device_id: record.device_id.clone(),
             remaining_ms: deadline(record).map_or(0, |deadline| deadline.saturating_sub(now)),
             approver: false,
+            failure: record.failure.clone(),
         }
     }
 }
@@ -274,6 +381,27 @@ struct Request {
     /// Whether the record changed since it was last written: the password
     /// domain was locked when it did.
     unwritten: bool,
+    /// The page the agent named, if it may be opened (§7.2, 3). In memory
+    /// only: the record does not keep it.
+    page: Option<String>,
+    /// How signing in goes, once it started.
+    run: Run,
+}
+
+/// What ZeroPass did so far, signing in for one request (§7).
+#[derive(Default)]
+struct Run {
+    /// The pages opened, in order: none is opened twice.
+    opened: Vec<String>,
+    /// Whether a link to sign in may be followed next: only from the page
+    /// the login was saved for.
+    link_next: bool,
+    /// Whether the page the agent named was offered.
+    page_offered: bool,
+    /// Whether the password was given: once.
+    password_given: bool,
+    /// Whether the one-time code was asked for: once.
+    code_given: bool,
 }
 
 impl Request {
@@ -305,6 +433,32 @@ impl Request {
         self.record.state = state as i32;
         self.record.ended_ms = now;
         self.unwritten = true;
+    }
+
+    /// ZeroPass could not sign in, for `failure` (§7.4).
+    fn fail(&mut self, failure: &str, now: u64) {
+        self.record.failure = failure_of(failure).to_owned();
+        self.end(AgentState::Failed, now);
+    }
+
+    /// The next page to look for the sign-in form on (§7.2), after the one
+    /// opened last showed none: the link to sign in that it shows, if it
+    /// was the saved page, else the page the agent named. `None` when none
+    /// is left.
+    fn next_page(&mut self, link: Option<String>) -> Option<String> {
+        let opened = |page: &String| self.run.opened.contains(page);
+        let link = if std::mem::take(&mut self.run.link_next) {
+            link.filter(|link| !opened(link))
+        } else {
+            None
+        };
+        let next = match link {
+            Some(link) => link,
+            None if std::mem::replace(&mut self.run.page_offered, true) => return None,
+            None => self.page.clone().filter(|page| !opened(page))?,
+        };
+        self.run.opened.push(next.clone());
+        Some(next)
     }
 }
 
@@ -393,6 +547,7 @@ impl Agents {
                 .deadline()
                 .map_or(0, |deadline| deadline.saturating_sub(now)),
             approver: self.approver_at(now),
+            failure: record.failure.clone(),
         }
     }
 
@@ -564,7 +719,7 @@ impl Agents {
                 request.end(AgentState::Revoked, now);
                 self.hold_off(now);
             }
-            (AgentState::Approved, AgentVerdict::Revoke) => {
+            (AgentState::Approved | AgentState::SigningIn, AgentVerdict::Revoke) => {
                 request.end(AgentState::Revoked, now);
             }
             _ => return false,
@@ -715,6 +870,8 @@ impl Agents {
             decided_by: Vec::new(),
             ended_ms: 0,
             device_id: vault.device_id().as_bytes().to_vec(),
+            started_ms: 0,
+            failure: String::new(),
         };
         let id = vault
             .quietly(|vault| vault.insert(record.clone()))
@@ -724,25 +881,12 @@ impl Agents {
             id,
             record,
             unwritten: false,
+            page: named_page(&request.page, &origin),
+            run: Run::default(),
         });
         self.forget_old();
         log("an AI agent asks to sign in: waiting for the user");
         self.reply(self.requests.len() - 1, now)
-    }
-
-    /// The approved request whose grant (§5.3) covers a frame of `origin`,
-    /// in a tab whose top frame is of `top` (`None`: the frame is the top):
-    /// the very origin of the request, in a tab of the same site.
-    fn grant(&self, origin: &Origin, top: Option<&Origin>, now: u64) -> Option<usize> {
-        if top.is_some_and(|top| !origin.same_site(top)) {
-            return None;
-        }
-        let origin = origin.to_string();
-        self.requests.iter().position(|request| {
-            request.state() == AgentState::Approved
-                && request.deadline().is_some_and(|deadline| now < deadline)
-                && request.record.origin == origin
-        })
     }
 
     /// The frame's origin and its tab's top frame's, as the extension's
@@ -759,21 +903,130 @@ impl Agents {
         Ok((parse(origin)?, top))
     }
 
-    /// Whether an approved request may fill a frame of `origin` (§7.1): the
-    /// extension then asks for it as soon as the login form shows.
-    pub(crate) fn may_fill(&mut self, vault: &mut Vault, origin: &str, top: &str) -> bool {
+    /// The approved request that ZeroPass may start to sign in for in a tab
+    /// whose top frame is of `origin` (§7.1, 2): one of the same site, not
+    /// started yet, in time. Only a top frame starts: ZeroPass opens the
+    /// tab's page.
+    fn startable(&self, origin: &Origin, top: Option<&Origin>, now: u64) -> Option<usize> {
+        if top.is_some() {
+            return None;
+        }
+        self.requests.iter().position(|request| {
+            request.state() == AgentState::Approved
+                && request.deadline().is_some_and(|deadline| now < deadline)
+                && Origin::parse(&request.record.origin).is_ok_and(|of| of.same_site(origin))
+        })
+    }
+
+    /// The request `id` that ZeroPass is signing in for.
+    fn signing_in(&self, id: &[u8]) -> Option<usize> {
+        let index = self.index(id).ok()?;
+        (self.requests[index].state() == AgentState::SigningIn).then_some(index)
+    }
+
+    /// The login of the request at `index`, read again, quietly.
+    fn login(&self, vault: &mut Vault, index: usize) -> Option<Login> {
+        let id = convert::item_id(&self.requests[index].record.login_item_id).ok()?;
+        match vault.quietly(|vault| vault.get_content::<Password>(id)) {
+            Ok(Content::Login(login)) => Some(login),
+            _ => None,
+        }
+    }
+
+    /// Whether ZeroPass may start to sign in, in the tab of a frame of
+    /// `origin` (§7.1, 2): the extension then asks to as soon as a sign-in
+    /// form shows.
+    pub(crate) fn may_start(&mut self, vault: &mut Vault, origin: &str, top: &str) -> bool {
         let now = self.now();
         self.refresh(vault, now);
         Self::frame(origin, top)
-            .is_ok_and(|(origin, top)| self.grant(&origin, top.as_ref(), now).is_some())
+            .is_ok_and(|(origin, top)| self.startable(&origin, top.as_ref(), now).is_some())
     }
 
-    /// The login of the approved request that covers the frame (§7.1),
-    /// read again: it must still be there and belong to the frame's origin.
-    /// The user name always; the password if the form has a password field,
-    /// which uses the approval up. Nothing (`Done`) without an approval.
-    /// Read and written quietly: filling for an agent is not the user's
-    /// activity (§5.4).
+    /// Starts to sign in for the approved request of the site of the tab
+    /// (§7.1, 2): the request is signing in from now on, and the first page
+    /// to open is the one the login was saved for (§7.2). Nothing (`Done`)
+    /// without such a request.
+    pub(crate) fn start(&mut self, vault: &mut Vault, request: &proto::BridgeAgentStart) -> Reply {
+        let nothing = || Ok(response::Body::Done(proto::Done {}));
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        let (origin, top) = Self::frame(&request.origin, &request.top_origin)?;
+        let Some(index) = self.startable(&origin, top.as_ref(), now) else {
+            return nothing();
+        };
+        let saved = Origin::parse(&self.requests[index].record.origin)
+            .ok()
+            .and_then(|asked| saved_page(&self.login(vault, index)?, &asked));
+        let request = &mut self.requests[index];
+        request.record.state = AgentState::SigningIn as i32;
+        request.record.started_ms = now;
+        request.unwritten = true;
+        request.run = Run {
+            link_next: saved.is_some(),
+            ..Run::default()
+        };
+        let first = match saved {
+            Some(saved) => {
+                request.run.opened.push(saved.clone());
+                Some(saved)
+            }
+            None => request.next_page(None),
+        };
+        let reply = match first {
+            Some(url) => {
+                log("started to sign in for an AI agent");
+                Ok(response::Body::BridgeAgentRun(proto::BridgeAgentRun {
+                    request_id: request.id.as_bytes().to_vec(),
+                    url,
+                }))
+            }
+            None => {
+                // The login is gone, and the agent named no page to try.
+                request.fail("no_form", now);
+                nothing()
+            }
+        };
+        self.write(vault);
+        reply
+    }
+
+    /// The next page to look for the sign-in form on (§7.2), after the one
+    /// opened last showed none; `link` is the link to sign in that it shows,
+    /// if any. Nothing (`Done`) when none is left.
+    pub(crate) fn next(&mut self, vault: &mut Vault, request: &proto::BridgeAgentNext) -> Reply {
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        let Some(index) = self.signing_in(&request.request_id) else {
+            return Ok(response::Body::Done(proto::Done {}));
+        };
+        let link = if request.link.is_empty() {
+            None
+        } else {
+            self.login(vault, index)
+                .and_then(|login| sign_in_link(&request.link, &login))
+        };
+        let request = &mut self.requests[index];
+        Ok(match request.next_page(link) {
+            Some(url) => response::Body::BridgeAgentRun(proto::BridgeAgentRun {
+                request_id: request.id.as_bytes().to_vec(),
+                url,
+            }),
+            None => response::Body::Done(proto::Done {}),
+        })
+    }
+
+    /// The login being signed in to, for a sign-in form ZeroPass is about to
+    /// fill (§7.1, 4), read again: it must still be there and belong to the
+    /// page, a top frame. The user name always; the password if `password`,
+    /// once. Nothing (`Done`) otherwise. Read quietly: signing in for an
+    /// agent is not the user's activity (§5.4).
     pub(crate) fn fill(&mut self, vault: &mut Vault, request: &proto::BridgeAgentFill) -> Reply {
         let nothing = || Ok(response::Body::Done(proto::Done {}));
         let now = self.now();
@@ -782,37 +1035,90 @@ impl Agents {
             return Err(convert::locked(DomainId::Password));
         }
         let (origin, top) = Self::frame(&request.origin, &request.top_origin)?;
-        let Some(index) = self.grant(&origin, top.as_ref(), now) else {
+        let Some(index) = self
+            .signing_in(&request.request_id)
+            .filter(|_| top.is_none())
+        else {
             return nothing();
         };
-        let Ok(login_id) = convert::item_id(&self.requests[index].record.login_item_id) else {
+        let Some(login) = self.login(vault, index).filter(|login| {
+            origin
+                .best_match(login.urls.iter().map(String::as_str))
+                .is_some()
+        }) else {
+            log("a page the login does not belong to asked for it, signing in for an AI agent");
             return nothing();
         };
-        let login = match vault.quietly(|vault| vault.get_content::<Password>(login_id)) {
-            Ok(Content::Login(login))
-                if origin
-                    .best_match(login.urls.iter().map(String::as_str))
-                    .is_some() =>
-            {
-                login
-            }
-            _ => {
-                // Deleted, or no longer of this site, since it was approved.
-                log("the login an AI agent's request was approved for no longer fits the page");
-                return nothing();
-            }
-        };
+        let run = &mut self.requests[index].run;
         let mut credential = proto::BridgeCredential {
             username: login.username.clone(),
             password: String::new(),
         };
         if request.password {
+            if std::mem::replace(&mut run.password_given, true) {
+                return nothing();
+            }
             credential.password.push_str(&login.password);
-            self.requests[index].end(AgentState::Used, now);
-            self.write(vault);
-            log("filled in the login an AI agent's request was approved for");
+            log("gave the password to sign in for an AI agent");
         }
         Ok(response::Body::BridgeCredential(credential))
+    }
+
+    /// The login whose one-time code ZeroPass may fill now (§7.5): once, after
+    /// the password, into a top frame the login belongs to. The front then
+    /// verifies the user and takes the code.
+    pub(crate) fn code_for(
+        &mut self,
+        vault: &mut Vault,
+        request: &proto::BridgeAgentTotp,
+    ) -> Result<Vec<u8>, proto::Error> {
+        let refused = || {
+            proto::Error::new(
+                ErrorCode::Denied,
+                "no one-time code may be filled here for an AI agent",
+            )
+        };
+        let now = self.now();
+        self.refresh(vault, now);
+        if !vault.is_unlocked(DomainId::Password) {
+            return Err(convert::locked(DomainId::Password));
+        }
+        let (origin, top) = Self::frame(&request.origin, &request.top_origin)?;
+        let index = self
+            .signing_in(&request.request_id)
+            .filter(|_| top.is_none())
+            .ok_or_else(refused)?;
+        let belongs = self.login(vault, index).is_some_and(|login| {
+            origin
+                .best_match(login.urls.iter().map(String::as_str))
+                .is_some()
+        });
+        let request = &mut self.requests[index];
+        if !belongs || !request.run.password_given || request.run.code_given {
+            return Err(refused());
+        }
+        request.run.code_given = true;
+        Ok(request.record.login_item_id.clone())
+    }
+
+    /// How signing in ended (§7.1, 6), as the extension tells it.
+    pub(crate) fn finish(&mut self, vault: &mut Vault, request: &proto::BridgeAgentEnd) -> Reply {
+        let now = self.now();
+        self.refresh(vault, now);
+        if let Some(index) = self.signing_in(&request.request_id) {
+            if request.signed_in {
+                self.requests[index].end(AgentState::SignedIn, now);
+                log("signed in for an AI agent");
+            } else {
+                self.requests[index].fail(&request.failure, now);
+                log(&format!(
+                    "could not sign in for an AI agent: {}",
+                    self.requests[index].record.failure
+                ));
+            }
+            self.write(vault);
+        }
+        Ok(response::Body::Done(proto::Done {}))
     }
 
     /// Where a request stands, now.
@@ -871,7 +1177,7 @@ impl Agents {
                     ended_here += 1;
                     request.end(AgentState::Revoked, now);
                 }
-                AgentState::Approved => {
+                AgentState::Approved | AgentState::SigningIn => {
                     ended_here += 1;
                     request.end(AgentState::Revoked, now);
                 }
@@ -923,9 +1229,10 @@ impl Agents {
             let latest = record
                 .requested_ms
                 .saturating_add(ANSWER_MS)
-                .saturating_add(GRANT_MS);
+                .saturating_add(GRANT_MS)
+                .saturating_add(RUN_MS);
             let open = record.device_id != device
-                && matches!(record.state(), AgentState::Pending | AgentState::Approved)
+                && !record.state().is_final()
                 && !ended.contains(item)
                 && now < latest;
             if open {
@@ -1002,7 +1309,9 @@ impl Agents {
                     self.quiet_until = self.quiet_until.max(now.saturating_add(COOL_DOWN_MS));
                     request.end(AgentState::Revoked, now);
                 }
-                AgentState::Approved => request.end(AgentState::Revoked, now),
+                AgentState::Approved | AgentState::SigningIn => {
+                    request.end(AgentState::Revoked, now);
+                }
                 _ => {}
             }
         }
@@ -1019,10 +1328,15 @@ impl Agents {
             let state = request.state();
             // It ended at its deadline, however late this is noticed.
             if let Some(deadline) = request.deadline().filter(|deadline| now >= *deadline) {
-                if state == AgentState::Pending {
-                    self.quiet_until = self.quiet_until.max(deadline.saturating_add(COOL_DOWN_MS));
+                match state {
+                    AgentState::Pending => {
+                        self.quiet_until =
+                            self.quiet_until.max(deadline.saturating_add(COOL_DOWN_MS));
+                        request.end(AgentState::Expired, deadline);
+                    }
+                    AgentState::SigningIn => request.fail("timeout", deadline),
+                    _ => request.end(AgentState::Expired, deadline),
                 }
-                request.end(AgentState::Expired, deadline);
             }
         }
         self.write(vault);

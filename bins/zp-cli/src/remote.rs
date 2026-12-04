@@ -750,7 +750,7 @@ impl Remote {
         match proto::AgentState::try_from(state.state) {
             Ok(proto::AgentState::Approved) if approve && decided_here => writeln!(
                 out,
-                "approved: ZeroPass fills in {} once, in the next {}",
+                "approved: ZeroPass signs in with {} once, if the AI's browser shows the site in the next {}",
                 login_of(&state),
                 minutes(state.remaining_ms)
             )?,
@@ -867,6 +867,9 @@ fn agent_state_name(state: i32) -> &'static str {
     match proto::AgentState::try_from(state) {
         Ok(proto::AgentState::Pending) => "pending",
         Ok(proto::AgentState::Approved) => "approved",
+        Ok(proto::AgentState::SigningIn) => "signing_in",
+        Ok(proto::AgentState::SignedIn) => "signed_in",
+        Ok(proto::AgentState::Failed) => "failed",
         Ok(proto::AgentState::Used) => "used",
         Ok(proto::AgentState::Denied) => "denied",
         Ok(proto::AgentState::Expired) => "expired",
@@ -894,15 +897,21 @@ fn login_of(state: &proto::AgentRequestState) -> String {
 /// gives itself, which nobody checked (`docs/spec/broker.md` §6.1).
 fn agent_line(state: &proto::AgentRequestState) -> String {
     let left = match proto::AgentState::try_from(state.state) {
-        Ok(proto::AgentState::Pending | proto::AgentState::Approved) => {
+        Ok(
+            proto::AgentState::Pending | proto::AgentState::Approved | proto::AgentState::SigningIn,
+        ) => {
             format!("  {} left", minutes(state.remaining_ms))
         }
         _ => String::new(),
     };
+    // Why signing in failed goes with the state.
+    let name = match proto::AgentState::try_from(state.state) {
+        Ok(proto::AgentState::Failed) => format!("failed ({})", state.failure),
+        _ => agent_state_name(state.state).to_owned(),
+    };
     format!(
-        "{}  {:<9}{left}  {}  {}  requested by \"{}\" (the name it gives itself)",
+        "{}  {name:<10}{left}  {}  {}  requested by \"{}\" (the name it gives itself)",
         hex(&state.request_id),
-        agent_state_name(state.state),
         state.origin,
         login_of(state),
         state.agent
@@ -1000,7 +1009,7 @@ mod tests {
         assert_eq!(
             agent_line(&state),
             format!(
-                "{}  pending    1:43 left  https://github.com  GitHub · alice  requested by \"claude-code 2.1.0\" (the name it gives itself)",
+                "{}  pending     1:43 left  https://github.com  GitHub · alice  requested by \"claude-code 2.1.0\" (the name it gives itself)",
                 "ab".repeat(16)
             )
         );

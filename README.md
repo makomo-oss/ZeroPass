@@ -20,7 +20,7 @@ ZeroPass goes to `C:\Program Files\ZeroPass` and starts at logon for users who h
 
 ## Letting an AI agent sign in for you (MCP)
 
-`zp-broker` is an MCP server (standard input and output) through which an AI agent can ask to sign in to a website with one of your logins. You approve each request on your own device (Windows Hello, or the ZeroPass app on a paired phone). The ZeroPass extension then fills the sign-in page in the browser the agent uses, and the password goes into the page only as the form is sent. The agent never receives a password. How it works and what it cannot prevent: [`docs/spec/broker.md`](docs/spec/broker.md).
+`zp-broker` is an MCP server (standard input and output) through which an AI agent can ask ZeroPass to sign it in to a website with one of your logins. You approve each request on your own device (Windows Hello, or the ZeroPass app on a paired phone). When the agent then opens the site in its browser, the ZeroPass extension signs in there by itself: it opens the sign-in page, fills in the user name and password, sends them and checks that it worked, asking you again before it fills in a one-time code. If signing in fails, it empties the fields first, and does not try again. The agent never receives a password; it gets a tab that is signed in. How it works and what it cannot prevent: [`docs/spec/broker.md`](docs/spec/broker.md).
 
 Register it with your agent, for example Claude Code:
 
@@ -34,9 +34,9 @@ or, for clients configured with JSON:
 { "mcpServers": { "zeropass": { "command": "C:\\Program Files\\ZeroPass\\zp-broker.exe" } } }
 ```
 
-The browser the agent drives needs the ZeroPass extension. Do not let the agent run JavaScript in that browser's pages or reach its DevTools, and lock your vault before giving an agent a shell: either way it could read what ZeroPass fills in or keeps.
+The browser the agent drives needs the ZeroPass extension. Do not let the agent run JavaScript in that browser's pages, read its network traffic or reach its DevTools, and lock your vault before giving an agent a shell: any of these could let it read what ZeroPass fills in or keeps.
 
-Every request is recorded. To see them, and to end one that waits or was approved and not used yet, open **AI sign-ins** in the desktop application (or **Devices → AI sign-in requests** on a paired phone), or run `zp-cli agent log` and `zp-cli agent revoke <ID>` (`--all` for every open request). Locking the vault ends them too.
+Every request is recorded. To see them, and to end one that waits, was approved, or is signing in, open **AI sign-ins** in the desktop application (or **Devices → AI sign-in requests** on a paired phone), or run `zp-cli agent log` and `zp-cli agent revoke <ID>` (`--all` for every open request). Locking the vault ends them too.
 
 ## License
 
