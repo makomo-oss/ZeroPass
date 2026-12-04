@@ -8,6 +8,7 @@ import {
   STUCK_MS,
   clearFields,
   pageView,
+  saysFailed,
   send,
   signInLink,
   submitControl,
@@ -62,6 +63,39 @@ describe("what a page shows", () => {
     }
   });
 
+  it("tells a code field in the sign-in form, and not one elsewhere", () => {
+    document.body.innerHTML = `<form><input id="u" autocomplete="username"><input type="password" id="p">
+      <input id="totpcode" placeholder="Enter the 6-digit MFA Code"></form>`;
+    expect(pageView(document, visible)).toMatchObject({ view: "signin", code: field("totpcode") });
+    document.body.innerHTML = `<form><input id="u" autocomplete="username"><input type="password" id="p"></form>
+      <form><input id="c" autocomplete="one-time-code"></form>`;
+    expect(pageView(document, visible)).toMatchObject({ view: "signin", code: null });
+    document.body.innerHTML = `<form><input id="u" autocomplete="username"><input type="password" id="p">
+      <input id="c" autocomplete="one-time-code" hidden></form>`;
+    expect(pageView(document, visible).code).toBeNull();
+  });
+
+  it("tells a page that says signing in failed", () => {
+    const failed = (html: string, title = "") => {
+      document.body.innerHTML = html;
+      document.title = title;
+      return saysFailed(document, visible);
+    };
+    expect(failed(`<h1>Login Failure</h1>`)).toBe(true);
+    expect(failed(`<div role="alert">Invalid user name or password.</div>`)).toBe(true);
+    expect(failed(`<p>Welcome</p>`, "Sign-in error")).toBe(true);
+    expect(failed(`<h1>ログインに失敗しました</h1>`)).toBe(true);
+    expect(failed(`<h1>Welcome back</h1><p>No errors in your last build.</p>`, "Dashboard")).toBe(false);
+    expect(failed(`<h1 hidden>Error</h1><h1>Products</h1>`)).toBe(false);
+    expect(failed(`<div role="alert">${"Errors happen. ".repeat(20)}</div>`)).toBe(false);
+    // Its address: jsdom's is "/" here; "loginFail" and the like are words.
+    window.history.replaceState(null, "", "/loginFail/");
+    expect(failed(`<h1>Authentication Test</h1>`)).toBe(true);
+    window.history.replaceState(null, "", "/failsafe-setup/");
+    expect(failed(`<h1>Set up</h1>`)).toBe(false);
+    window.history.replaceState(null, "", "/");
+  });
+
   it("finds a link to sign in, and not one that does something else", () => {
     document.body.innerHTML = `
       <a href="/register">Sign up</a>
@@ -95,6 +129,15 @@ describe("sending a form", () => {
     field("next").addEventListener("click", () => (pressed = "next"));
     expect(send(field("u"), visible)).toBe(true);
     expect(pressed).toBe("next");
+  });
+
+  it("presses a link that works as a button, not one to another page", () => {
+    document.body.innerHTML = `<form id="f"><input id="u"><input type="password" id="p">
+      <a id="other" href="/login">Sign in</a><a id="go" href="#">Sign in</a></form>`;
+    expect(submitControl(field("p"), visible)?.id).toBe("go");
+    document.body.innerHTML = `<div><input id="u"><input type="password" id="p">
+      <a id="go" href="javascript:void(0)">Log in</a></div>`;
+    expect(submitControl(field("p"), visible)?.id).toBe("go");
   });
 
   it("sends a form without a button itself, and nothing without a form", () => {
@@ -228,7 +271,9 @@ describe("a page where ZeroPass signs in", () => {
     expect(frame.reports).toEqual([]);
     frame.orders.push({ do: "fill", username: "alice", password: SECRET });
     await frame.pass(QUIET_MS + 100);
-    expect(frame.reports).toEqual([{ page: "page-1", view: "signin", stuck: false, unsent: false, link: "" }]);
+    expect(frame.reports).toEqual([
+      { page: "page-1", view: "signin", stuck: false, unsent: false, link: "", code: false, failed: false },
+    ]);
     expect([field("u").value, field("p").value]).toEqual(["alice", SECRET]);
     expect(submitted).toEqual(["f"]);
 
@@ -240,7 +285,15 @@ describe("a page where ZeroPass signs in", () => {
     await frame.pass(QUIET_MS + NONE_MS - 500);
     expect(frame.reports).toHaveLength(1);
     await frame.pass(1000);
-    expect(frame.reports.at(-1)).toEqual({ page: "page-1", view: "none", stuck: false, unsent: false, link: "" });
+    expect(frame.reports.at(-1)).toEqual({
+      page: "page-1",
+      view: "none",
+      stuck: false,
+      unsent: false,
+      link: "",
+      code: false,
+      failed: false,
+    });
     expect(agent.signingIn).toBe(false);
   });
 
@@ -257,7 +310,15 @@ describe("a page where ZeroPass signs in", () => {
     await begin(`<h1>Example</h1><a href="/login">Log in</a>`);
     await frame.pass(LOAD_MS + NONE_MS + 500);
     expect(frame.reports).toEqual([
-      { page: "page-1", view: "none", stuck: false, unsent: false, link: new URL("/login", document.baseURI).href },
+      {
+        page: "page-1",
+        view: "none",
+        stuck: false,
+        unsent: false,
+        link: new URL("/login", document.baseURI).href,
+        code: false,
+        failed: false,
+      },
     ]);
   });
 
@@ -301,6 +362,22 @@ describe("a page where ZeroPass signs in", () => {
     expect(frame.reports.at(-1)?.view).toBe("code");
     expect(field("code").value).toBe("123456");
     expect(submitted).toEqual(["f", "f", "c"]);
+  });
+
+  it("fills in the code the same form asks for, with the password", async () => {
+    await begin(`<form id="f"><input id="u" autocomplete="username"><input type="password" id="p">
+      <input id="c" autocomplete="one-time-code"><button>Sign in</button></form>`);
+    frame.orders.push({ do: "fill", username: "alice", password: SECRET, code: "123456" });
+    await frame.pass(LOAD_MS + 100);
+    expect(frame.reports.at(-1)).toMatchObject({ view: "signin", code: true });
+    expect([field("u").value, field("p").value, field("c").value]).toEqual(["alice", SECRET, "123456"]);
+    expect(submitted).toEqual(["f"]);
+  });
+
+  it("tells a page without a form that says it failed", async () => {
+    await begin(`<h1>Login Failure</h1><a href="/login">Try again</a>`);
+    await frame.pass(LOAD_MS + NONE_MS + 500);
+    expect(frame.reports.at(-1)).toMatchObject({ view: "none", failed: true });
   });
 
   it("empties a form it cannot send, and tells so", async () => {

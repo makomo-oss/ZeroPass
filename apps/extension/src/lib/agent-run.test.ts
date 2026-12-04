@@ -12,12 +12,12 @@ describe("the next step", () => {
     decide(stage, { view, stuck, unsent: false });
 
   it("follows the table of docs/spec/broker.md §7.3", () => {
-    expect(step("opening", "signin")).toEqual({ next: "fill", password: true });
-    expect(step("opening", "username")).toEqual({ next: "fill", password: false });
+    expect(step("opening", "signin")).toEqual({ next: "fill", password: true, code: false });
+    expect(step("opening", "username")).toEqual({ next: "fill", password: false, code: false });
     for (const view of ["password", "code", "none"] as const) expect(step("opening", view)).toEqual({ next: "open" });
 
     for (const view of ["signin", "password"] as const) {
-      expect(step("username", view)).toEqual({ next: "fill", password: true });
+      expect(step("username", view)).toEqual({ next: "fill", password: true, code: false });
     }
     expect(step("username", "username")).toEqual({ next: "end", failure: "rejected" });
     expect(step("username", "signin", true)).toEqual({ next: "end", failure: "rejected" });
@@ -40,6 +40,20 @@ describe("the next step", () => {
       next: "end",
       failure: "not_sent",
     });
+  });
+
+  it("fills in the code with the password where the same form asks for it (§7.5)", () => {
+    const withCode = { stuck: false, unsent: false, code: true };
+    expect(decide("opening", { view: "signin", ...withCode })).toEqual({ next: "fill", password: true, code: true });
+    expect(decide("username", { view: "password", ...withCode })).toEqual({ next: "fill", password: true, code: true });
+    // Not on the first step of two.
+    expect(decide("opening", { view: "username", ...withCode })).toEqual({ next: "fill", password: false, code: false });
+  });
+
+  it("takes a page without a form that says it failed as not signed in", () => {
+    const failed = { stuck: false, unsent: false, failed: true };
+    expect(decide("password", { view: "none", ...failed })).toEqual({ next: "end", failure: "rejected" });
+    expect(decide("code", { view: "none", ...failed })).toEqual({ next: "end", failure: "rejected" });
   });
 });
 
@@ -109,6 +123,8 @@ const report = (page: string, view: ViewReport["view"], more: Partial<ViewReport
   stuck: false,
   unsent: false,
   link: "",
+  code: false,
+  failed: false,
   ...more,
 });
 
@@ -202,6 +218,40 @@ describe("signing in in a tab", () => {
     expect(world.asked.at(-1)).toEqual({ type: "agent_totp", origin: ORIGIN, top: "", request: "ab" });
     expect(await runs.report(TAB, ORIGIN, report("fourth", "none"))).toEqual({ do: "stop" });
     expect(world.ended()).toMatchObject({ signed_in: true });
+  });
+
+  it("fills in the password and the code at once where one form asks for both", async () => {
+    const world = new TestWorld();
+    const runs = await started(world);
+    expect(await runs.report(TAB, ORIGIN, report("second", "signin", { code: true }))).toEqual({
+      do: "fill",
+      username: "alice",
+      password: SECRET,
+      code: "123456",
+    });
+    // The password first; then Windows Hello, for the code.
+    expect(world.events.slice(-2)).toEqual(["agent_fill", "agent_totp"]);
+    expect(await runs.report(TAB, ORIGIN, report("third", "none"))).toEqual({ do: "stop" });
+    expect(world.ended()).toMatchObject({ signed_in: true });
+
+    // Without the code (the user closed Windows Hello), nothing is filled in.
+    const other = new TestWorld();
+    other.answers.agent_totp = () => {
+      throw { code: "UserCancelled", message: "cancelled" };
+    };
+    const second = await started(other);
+    expect(await second.report(TAB, ORIGIN, report("second", "signin", { code: true }))).toEqual({ do: "stop" });
+    expect(other.events.slice(-2)).toEqual([`clear ${TAB}`, "agent_end"]);
+    expect(other.ended()).toMatchObject({ signed_in: false, failure: "needs_user" });
+  });
+
+  it("does not count a page that says it failed as signed in", async () => {
+    const world = new TestWorld();
+    const runs = await started(world);
+    await runs.report(TAB, ORIGIN, report("second", "signin"));
+    expect(await runs.report(TAB, ORIGIN, report("third", "none", { failed: true }))).toEqual({ do: "stop" });
+    expect(world.events.slice(-2)).toEqual([`clear ${TAB}`, "agent_end"]);
+    expect(world.ended()).toMatchObject({ signed_in: false, failure: "rejected" });
   });
 
   it("empties the fields before it tells a failure", async () => {

@@ -24,11 +24,15 @@ export interface ViewReport {
   unsent: boolean;
   /** A link to sign in that the page shows (§7.2, 2), or "". */
   link: string;
+  /** The form with the password also asks for a one-time code (§7.5). */
+  code: boolean;
+  /** The page says that signing in failed (§7.3): its address, title, heading or an alert. */
+  failed: boolean;
 }
 
 /** What the background tells the top frame to do. */
 export type AgentOrder =
-  | { do: "fill"; username: string; password: string }
+  | { do: "fill"; username: string; password: string; code?: string }
   | { do: "code"; code: string }
   | { do: "wait" }
   | { do: "stop" };
@@ -83,7 +87,7 @@ export function pageView(document: Document, visible: Visible): PageFields {
       view: withPassword.username ? "signin" : "password",
       username: withPassword.username,
       password: withPassword.password,
-      code: null,
+      code: codeBeside(withPassword.password, visible),
     };
   }
   const usernameOnly = forms.find((fields) => !fields.password && fields.username);
@@ -93,6 +97,40 @@ export function pageView(document: Document, visible: Visible): PageFields {
   );
   if (code) return { view: "code", username: null, password: null, code };
   return { view: "none", username: null, password: null, code: null };
+}
+
+/** Words that say signing in failed. */
+const FAILED =
+  /\b(?:fail|failed|failure|error|invalid|incorrect|wrong|denied|unauthori[sz]ed)\b|失敗|エラー|誤り|正しくありません|間違/i;
+
+/**
+ * Whether the page says that signing in failed (docs/spec/broker.md §7.3):
+ * in its address, its title, its main heading or an alert it shows.
+ */
+export function saysFailed(document: Document, visible: Visible): boolean {
+  let path = "";
+  try {
+    path = decodeURIComponent(new URL(document.URL).pathname);
+  } catch {
+    path = "";
+  }
+  // "loginFail", "login_failed", "/error/": words of the address.
+  const words = [path.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[^\p{L}\p{N}]+/gu, " "), document.title];
+  for (const element of Array.from(document.querySelectorAll<HTMLElement>('h1, [role="alert"], [aria-live="assertive"]'))) {
+    const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
+    if (text !== "" && text.length <= 200 && visible(element)) words.push(text);
+  }
+  return words.some((text) => FAILED.test(text));
+}
+
+/** A one-time code field of the form of `password`, if it asks for one there too. */
+function codeBeside(password: HTMLInputElement, visible: Visible): HTMLInputElement | null {
+  const scope = scopeOf(password);
+  const fields = scope instanceof HTMLInputElement ? [] : Array.from(scope.querySelectorAll("input"));
+  return (
+    fields.find((input) => input !== password && isOtpField(input) && !input.disabled && !input.readOnly && visible(input)) ??
+    null
+  );
 }
 
 /** The first link to sign in the page shows (docs/spec/broker.md §7.2, 2), or "". */
@@ -128,7 +166,9 @@ export function submitControl(field: HTMLInputElement, visible: Visible): HTMLEl
     );
     if (submit) return submit;
   }
-  const buttons = "button, input[type=button], input[type=submit], [role=button]";
+  // A link that only runs the page's script, as a button does.
+  const buttons =
+    'button, input[type=button], input[type=submit], [role=button], a:not([href]), a[href="#"], a[href^="javascript:" i]';
   for (let scope: Node | null = scopeOf(field); scope; scope = scope.parentNode) {
     if (!(scope instanceof Element || scope instanceof Document || scope instanceof ShadowRoot)) continue;
     const found = Array.from(scope.querySelectorAll<HTMLElement>(buttons)).find((button) => {
@@ -337,14 +377,14 @@ export class AgentPage {
       const settled =
         (now - this.loaded >= LOAD_MS && now - this.lastChange >= QUIET_MS) || now - this.looking >= SETTLE_MAX_MS;
       if (!settled || now < this.leavingUntil) return this.tick();
-      const { view } = pageView(this.frame.document, this.frame.visible);
+      const { view, code } = pageView(this.frame.document, this.frame.visible);
       if (view === "none") {
         this.noneSince ??= now;
         if (now - this.noneSince < NONE_MS) return this.tick();
       } else {
         this.noneSince = null;
       }
-      void this.tell(view, false, false);
+      void this.tell(view, false, false, (view === "signin" || view === "password") && code !== null);
     } else if (this.mode === "sent" && this.sent) {
       const { fields, view, at } = this.sent;
       const shown = pageView(this.frame.document, this.frame.visible);
@@ -362,12 +402,14 @@ export class AgentPage {
     }
   }
 
-  private async tell(view: View, stuck: boolean, unsent: boolean): Promise<void> {
+  private async tell(view: View, stuck: boolean, unsent: boolean, code = false): Promise<void> {
     this.mode = "told";
-    const link = view === "none" || view === "code" || view === "password" ? signInLink(this.frame.document, this.frame.visible) : "";
+    const { document, visible } = this.frame;
+    const link = view === "none" || view === "code" || view === "password" ? signInLink(document, visible) : "";
+    const failed = view === "none" && saysFailed(document, visible);
     let order: AgentOrder;
     try {
-      order = await this.frame.report({ page: this.frame.page, view, stuck, unsent, link });
+      order = await this.frame.report({ page: this.frame.page, view, stuck, unsent, link, code, failed });
     } catch {
       order = { do: "wait" };
     }
@@ -375,7 +417,7 @@ export class AgentPage {
     if (this.mode !== "told") return;
     switch (order.do) {
       case "fill":
-        return this.fill(order.username, order.password);
+        return this.fill(order.username, order.password, order.code ?? "");
       case "code":
         return this.fillCode(order.code);
       case "stop":
@@ -387,7 +429,7 @@ export class AgentPage {
     }
   }
 
-  private fill(username: string, password: string): void {
+  private fill(username: string, password: string, code: string): void {
     const shown = pageView(this.frame.document, this.frame.visible);
     const fields: HTMLInputElement[] = [];
     if (shown.username && username !== "") {
@@ -397,6 +439,11 @@ export class AgentPage {
     if (shown.password && isPasswordField(shown.password) && password !== "") {
       setValue(shown.password, password);
       fields.push(shown.password);
+    }
+    // The code, where the same form asks for it.
+    if (shown.code && code !== "") {
+      setValue(shown.code, code);
+      fields.push(shown.code);
     }
     this.filled.push(...fields);
     this.submit(fields, shown.view);

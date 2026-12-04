@@ -19,7 +19,7 @@ export type Stage = "opening" | "username" | "password" | "code";
 
 /** What to do next. */
 export type Step =
-  | { next: "fill"; password: boolean }
+  | { next: "fill"; password: boolean; code: boolean }
   | { next: "code" }
   | { next: "open" }
   | { next: "end"; failure: Failure | null };
@@ -38,26 +38,33 @@ function webPage(value: unknown): string {
 }
 
 /** The next step, by what was sent and what the page shows (docs/spec/broker.md §7.3). */
-export function decide(stage: Stage, report: { view: View; stuck: boolean; unsent: boolean }): Step {
+export function decide(
+  stage: Stage,
+  report: { view: View; stuck: boolean; unsent: boolean; code?: boolean; failed?: boolean },
+): Step {
   const { view, stuck, unsent } = report;
+  // No form after it was sent, and the page says it failed.
+  const failed = report.failed === true;
+  // The form with the password asks for the code too: all of it at once.
+  const code = report.code === true;
   if (unsent) return end("not_sent");
   switch (stage) {
     case "opening":
       // Only a whole sign-in form, or its first step, starts.
-      if (view === "signin") return { next: "fill", password: true };
-      if (view === "username") return { next: "fill", password: false };
+      if (view === "signin") return { next: "fill", password: true, code };
+      if (view === "username") return { next: "fill", password: false, code: false };
       return { next: "open" };
     case "username":
       if (stuck || view === "username") return end("rejected");
-      if (view === "signin" || view === "password") return { next: "fill", password: true };
+      if (view === "signin" || view === "password") return { next: "fill", password: true, code };
       return end("needs_user");
     case "password":
       if (stuck) return end("rejected");
       if (view === "code") return { next: "code" };
-      if (view === "none") return end(null);
+      if (view === "none" && !failed) return end(null);
       return end("rejected");
     case "code":
-      return !stuck && view === "none" ? end(null) : end("rejected");
+      return !stuck && view === "none" && !failed ? end(null) : end("rejected");
   }
 }
 
@@ -166,6 +173,19 @@ export class AgentRuns {
       case "fill": {
         const given = origin === null ? null : await this.fill(run, origin, step.password);
         if (run.ended) return stop;
+        if (given && step.code) {
+          // The code, after the password: Windows Hello asks the user
+          // first. Without it, nothing is filled in.
+          const code = await this.code(run, origin as string);
+          if (run.ended) return stop;
+          if (!code) {
+            await this.finish(tab, run, "needs_user");
+            return stop;
+          }
+          run.stage = "code";
+          this.watch(tab, run);
+          return { do: "fill", ...given, code };
+        }
         if (given) {
           run.stage = step.password ? "password" : "username";
           this.watch(tab, run);
@@ -262,7 +282,7 @@ export class AgentRuns {
     if (run.stage !== "opening") return void (await this.finish(tab, run, "rejected"));
     run.busy = true;
     try {
-      await this.act(tab, run, null, { page: "", view: "none", stuck: false, unsent: false, link: "" });
+      await this.act(tab, run, null, { page: "", view: "none", stuck: false, unsent: false, link: "", code: false, failed: false });
     } finally {
       run.busy = false;
     }
