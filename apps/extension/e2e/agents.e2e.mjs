@@ -29,6 +29,7 @@ const USERS = {
   "bob@example.test": "bob password 8",
   "carol@example.test": "carol password 9",
   "erin@example.test": "erin password 10",
+  "heidi@example.test": "heidi password 12",
 };
 /** What ZeroPass keeps for a user the site knows by another password. */
 const WRONG = "an old password 11";
@@ -86,6 +87,22 @@ const PAGES = {
     "No button",
     `<div><input type="email" id="email" autocomplete="username"><input type="password" id="password"></div>`,
   ),
+  // The user name, the password and the code in one form, sent by a link
+  // that works as a button (the form's own sending does nothing).
+  "/onepage": html(
+    "Sign in",
+    `<form id="form" action="/onepage/session" method="post" onsubmit="event.preventDefault()">
+  <input type="email" name="email" id="email" autocomplete="username">
+  <input type="password" name="password" id="password">
+  <input name="code" id="mfa" placeholder="MFA code" maxlength="6">
+  <a href="#" id="go">Sign in</a></form>
+<script>document.getElementById("go").addEventListener("click", (event) => {
+  event.preventDefault();
+  document.getElementById("form").submit();
+});</script>`,
+  ),
+  // A wrong password leads to a page without a form that says so.
+  "/fails": signInForm("/fails/session"),
   // A form whose script keeps it, whatever is sent.
   "/stays": html(
     "Stays",
@@ -174,6 +191,14 @@ try {
 <label>Password <input type="password" name="password" id="password"></label><button>Sign in</button></form>`,
               ),
             );
+          case "/onepage/session": {
+            const now = Date.now();
+            const code = form.get("code");
+            posted.at(-1).right = right && [now - 30_000, now, now + 30_000].some((time) => totp(time) === code);
+            return send(posted.at(-1).right ? welcome(user) : html("Sign in", "<h1>Login Failure</h1>"));
+          }
+          case "/fails/session":
+            return send(right ? welcome(user) : html("Sorry", `<h1>Login Failure</h1><a href="/fails">Try again</a>`));
           case "/otp": {
             const now = Date.now();
             const code = form.get("code");
@@ -207,6 +232,9 @@ try {
   const dave = addLogin(vault, "Wrong", "alice@example.test", WRONG, `${site}/login`);
   const frank = addLogin(vault, "No button", "frank@example.test", WRONG, `${site}/nosubmit`);
   const grace = addLogin(vault, "Stays", "grace@example.test", WRONG, `${site}/stays`);
+  const heidi = addLogin(vault, "One page", "heidi@example.test", USERS["heidi@example.test"], `${site}/onepage`);
+  cli(vault, ["add", "totp", "--login", heidi], [TOTP_URI]);
+  const ivan = addLogin(vault, "Fails", "alice@example.test", WRONG, `${site}/fails`);
 
   context = await launchBrowser(setup.dir, vault, ["--host-resolver-rules=MAP plain.test 127.0.0.1"]);
   const page = await context.newPage();
@@ -323,6 +351,21 @@ try {
     expect(JSON.stringify(sent) === JSON.stringify(["/session true", "/otp true"]), `the site got ${sent}`);
   });
 
+  await step("the code a sign-in form also asks for is filled in with the password; a link sends it", async () => {
+    const before = posted.length;
+    const { state } = await signIn(heidi, `${site}/onepage`);
+    expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
+    const sent = posted.slice(before).map((post) => `${post.path} ${post.right}`);
+    expect(JSON.stringify(sent) === JSON.stringify(["/onepage/session true"]), `the site got ${sent}`);
+  });
+
+  await step("a page without a form that says signing in failed: failed, not signed in", async () => {
+    const before = posted.length;
+    const { state } = await signIn(ivan, `${site}/fails`);
+    expect(state.state === "failed" && state.failure === "rejected", `the agent was told ${JSON.stringify(state)}`);
+    expect(posted.length === before + 1, `the site got ${posted.length - before} sign-ins`);
+  });
+
   await step("without a form or a link, the page the agent named, without its query", async () => {
     const { state } = await signIn(erin, `${site}/members/sign-in?next=%2Faccount%2Fdelete`);
     expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
@@ -337,6 +380,11 @@ try {
     expect(!sent.some((post) => post.path === "/delete"), "the password was sent to delete the account");
     expect(sent.length === 1 && sent[0].path === "/session", `the site got ${JSON.stringify(sent)}`);
   });
+
+  // At most ten requests an hour, counted by the vault daemon in its memory:
+  // a new daemon counts anew (the bridge and the broker reach it again).
+  cli(vault, ["daemon", "stop"]);
+  cli(vault, ["unlock"], [PASSWORD]);
 
   await step("a password the site refuses: failed, the fields emptied, not tried again", async () => {
     const before = posted.length;

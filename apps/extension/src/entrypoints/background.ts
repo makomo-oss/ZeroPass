@@ -85,6 +85,8 @@ function reportOf(value: unknown): ViewReport | null {
     stuck: report.stuck === true,
     unsent: report.unsent === true,
     link: typeof report.link === "string" ? report.link : "",
+    code: report.code === true,
+    failed: report.failed === true,
   };
 }
 
