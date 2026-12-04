@@ -174,7 +174,7 @@ try {
       "GitHub · alice",
       "e2e-agent 1.0",
       "(the name it gives itself; ZeroPass cannot check it)",
-      "The AI does not see the password.",
+      "The AI is not given the password.",
       "Approve only if you asked an AI agent to sign in just now.",
     ]) {
       expect(text.includes(expected), `the approval screen lacks ${JSON.stringify(expected)}:\n${text}`);
@@ -189,7 +189,7 @@ try {
   let requestId;
   await step("approving with Windows Hello tells the agent, without the password", async () => {
     await dialog.getByRole("button", { name: "Approve with Windows Hello" }).click();
-    await dialog.getByText("Approved. When the sign-in page of this site opens").waitFor();
+    await dialog.getByText("Approved. When the AI opens this site in its browser").waitFor();
     const state = await broker.result(approved);
     expect(state.state === "approved", JSON.stringify(state));
     expect(state.expires_in_seconds > 100, JSON.stringify(state));
@@ -210,7 +210,7 @@ try {
     const record = page.locator(`[data-testid=agent-record][data-request="${requestId}"]`);
     await record.waitFor();
     const text = await record.innerText();
-    for (const expected of ["https://github.com", "GitHub · alice", "e2e-agent 1.0", "Approved here, not used yet"]) {
+    for (const expected of ["https://github.com", "GitHub · alice", "e2e-agent 1.0", "Approved here, not started yet"]) {
       expect(text.includes(expected), `the record lacks ${JSON.stringify(expected)}:
 ${text}`);
     }

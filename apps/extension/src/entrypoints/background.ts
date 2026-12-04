@@ -5,11 +5,12 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 
+import type { View, ViewReport } from "../lib/agent";
+import { AgentRuns } from "../lib/agent-run";
 import { Bridge } from "../lib/bridge";
 import { originsOf, type Sender } from "../lib/origins";
 import {
   stateOf,
-  type AgentFillAnswer,
   type Ask,
   type BridgeError,
   type FillAnswer,
@@ -53,18 +54,46 @@ async function fill(origin: string, top: string, item: string): Promise<FillAnsw
 }
 
 /**
- * The login an AI agent's sign-in request was approved for, if the frame
- * may have it (docs/spec/extension.md §12). Nothing when ZeroPass cannot
- * answer: the agent is told by the broker, not here.
+ * Signing in for AI agents (docs/spec/extension.md §12): what was sent in
+ * each tab ZeroPass signs in in, in this worker's memory only.
  */
-async function agentFill(origin: string, top: string, password: boolean): Promise<AgentFillAnswer> {
-  try {
-    const reply = await bridge.ask({ type: "agent_fill", origin, top, password });
-    if (reply.filled !== true) return { filled: false, username: "", password: "" };
-    return { filled: true, username: String(reply.username ?? ""), password: String(reply.password ?? "") };
-  } catch {
-    return { filled: false, username: "", password: "" };
-  }
+const runs = new AgentRuns({
+  ask: (request) => bridge.ask(request),
+  open: async (tab, url) => {
+    await browser.tabs.update(tab, { url });
+  },
+  clear: async (tab) => {
+    const order: Order = { kind: "agent_clear" };
+    await browser.tabs.sendMessage(tab, order, { frameId: 0 });
+  },
+  later: (run, ms) => {
+    const timer = setTimeout(run, ms);
+    return () => clearTimeout(timer);
+  },
+});
+
+const VIEWS: readonly View[] = ["signin", "username", "password", "code", "none"];
+
+/** A report of a content script, as far as it makes sense. */
+function reportOf(value: unknown): ViewReport | null {
+  if (typeof value !== "object" || value === null) return null;
+  const report = value as Record<string, unknown>;
+  if (typeof report.page !== "string" || !VIEWS.includes(report.view as View)) return null;
+  return {
+    page: report.page,
+    view: report.view as View,
+    stuck: report.stuck === true,
+    unsent: report.unsent === true,
+    link: typeof report.link === "string" ? report.link : "",
+  };
+}
+
+/** The tab and origin of a message from a tab's top frame, as the browser says. */
+function topFrame(sender: Sender & { frameId?: number }): { tab: number; origin: string } | null {
+  const tab = sender.tab?.id;
+  const origins = sender.tab ? originsOf(sender) : null;
+  if (tab === undefined || sender.frameId !== 0 || !origins) return null;
+  return { tab, origin: origins.origin };
 }
 
 /** How long a proposal to save or update waits for the user. */
@@ -249,7 +278,7 @@ function fromExtension(sender: Sender & { id?: string }): boolean {
   return sender.id === browser.runtime.id && !sender.tab && (sender.url ?? "").startsWith(browser.runtime.getURL("/"));
 }
 
-async function handle(ask: Ask, sender: Sender & { id?: string }): Promise<unknown> {
+async function handle(ask: Ask, sender: Sender & { id?: string; frameId?: number }): Promise<unknown> {
   switch (ask.kind) {
     // From a page's content script: about that frame, as the browser says.
     case "find": {
@@ -267,10 +296,21 @@ async function handle(ask: Ask, sender: Sender & { id?: string }): Promise<unkno
       if (!origins) return { ok: false, state: "unsupported", message: "not a web page" } satisfies TotpAnswer;
       return totp(origins.origin, origins.top, ask.item);
     }
-    case "agent_fill": {
-      const origins = sender.tab ? originsOf(sender) : null;
-      if (!origins) return { filled: false, username: "", password: "" } satisfies AgentFillAnswer;
-      return agentFill(origins.origin, origins.top, ask.password === true);
+    // Signing in for an AI agent: from a tab's top frame only.
+    case "agent_page": {
+      const top = topFrame(sender);
+      return top !== null && typeof ask.page === "string" && runs.running(top.tab, ask.page);
+    }
+    case "agent_start": {
+      const top = topFrame(sender);
+      if (!top || typeof ask.page !== "string") return false;
+      return runs.start(top.tab, ask.page, top.origin);
+    }
+    case "agent_view": {
+      const top = topFrame(sender);
+      const report = reportOf(ask.report);
+      if (!top || !report) return { do: "stop" };
+      return runs.report(top.tab, top.origin, report);
     }
     case "typed_username": {
       const tab = sender.tab?.id;
@@ -336,11 +376,12 @@ async function handle(ask: Ask, sender: Sender & { id?: string }): Promise<unkno
 
 export default defineBackground(() => {
   browser.tabs.onRemoved.addListener((tab) => {
+    runs.closed(tab);
     forget(tab);
     typedUsernames.delete(tab);
   });
   browser.runtime.onMessage.addListener((message: unknown, sender) => {
     if (typeof message !== "object" || message === null || !("kind" in message)) return undefined;
-    return handle(message as Ask, sender as Sender & { id?: string });
+    return handle(message as Ask, sender as Sender & { id?: string; frameId?: number });
   });
 });

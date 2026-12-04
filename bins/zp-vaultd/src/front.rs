@@ -422,6 +422,20 @@ impl Front {
         self.engine
             .bridge_check(&request.origin, &request.top_origin, &request.item_id)?;
         self.verify_user(backs, DomainId::Totp)?;
+        self.code_of_login(backs, &request.item_id)
+    }
+
+    /// The one-time code of the login being signed in to for an AI agent
+    /// (`docs/spec/broker.md` §7.5), once, with the user verified anew as
+    /// for the extension's codes: that is the user's approval to fill it.
+    fn bridge_agent_totp(&self, backs: &mut Backs, request: &proto::BridgeAgentTotp) -> Reply {
+        let login = self.engine.agent_code_for(request)?;
+        self.verify_user(backs, DomainId::Totp)?;
+        self.code_of_login(backs, &login)
+    }
+
+    /// The current one-time code of the TOTP entry tied to `login`.
+    fn code_of_login(&self, backs: &mut Backs, login: &[u8]) -> Reply {
         let Some(worker) = backs.worker(DomainId::Totp) else {
             return Err(bad_request("no TOTP worker"));
         };
@@ -440,7 +454,7 @@ impl Front {
                 content: Some(proto::item::Content::Totp(info)),
                 ..
             }) = as_result(worker.call(get))?
-                && info.login_id.as_deref() == Some(request.item_id.as_slice())
+                && info.login_id.as_deref() == Some(login)
             {
                 return as_result(worker.call(request::Body::TotpCode(proto::TotpCode {
                     item_id: summary.item_id,
@@ -617,6 +631,7 @@ impl Front {
             }
             Body::TotpCode(code) => self.route(backs, DomainId::Totp, Body::TotpCode(code)),
             Body::BridgeTotp(totp) => self.bridge_totp(backs, &totp),
+            Body::BridgeAgentTotp(totp) => self.bridge_agent_totp(backs, &totp),
             Body::PasskeyCreate(create) => self.passkey_create(backs, create),
             Body::PasskeyGet(get) => self.passkey_get(backs, get),
             Body::AgentDecide(decide) => self.agent_decide(backs, &decide),
@@ -743,6 +758,10 @@ fn permitted(role: Role, request: &request::Body) -> bool {
                 | request::Body::BridgeUpdate(_)
                 | request::Body::BridgeCompare(_)
                 | request::Body::BridgeAgentFill(_)
+                | request::Body::BridgeAgentStart(_)
+                | request::Body::BridgeAgentNext(_)
+                | request::Body::BridgeAgentTotp(_)
+                | request::Body::BridgeAgentEnd(_)
                 | request::Body::PasskeyCreate(_)
                 | request::Body::PasskeyGet(_)
         ),

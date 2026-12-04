@@ -127,15 +127,45 @@ pub(crate) enum Request {
         #[serde(default)]
         chosen: String,
     },
-    /// The login an AI agent's sign-in request was approved for, if this
-    /// frame may have it (`docs/spec/extension.md` §12): the user name, and
-    /// the password if the form has a password field.
+    /// Signing in for an AI agent (`docs/spec/extension.md` §12): a tab's
+    /// top frame shows a sign-in form; ZeroPass starts there if a request of
+    /// its site was approved.
+    AgentStart {
+        origin: String,
+        #[serde(default)]
+        top: String,
+    },
+    /// The page opened last shows no sign-in form: the next to open.
+    AgentNext {
+        request: String,
+        #[serde(default)]
+        link: String,
+    },
+    /// The login being signed in to, for the sign-in form of a top frame:
+    /// the user name, and the password if asked for.
     AgentFill {
         origin: String,
         #[serde(default)]
         top: String,
         #[serde(default)]
         password: bool,
+        request: String,
+    },
+    /// The one-time code of the login being signed in to (Windows Hello
+    /// asks).
+    AgentTotp {
+        origin: String,
+        #[serde(default)]
+        top: String,
+        request: String,
+    },
+    /// How signing in ended.
+    AgentEnd {
+        request: String,
+        #[serde(default)]
+        signed_in: bool,
+        #[serde(default)]
+        failure: String,
     },
     /// Start the desktop application.
     OpenApp,
@@ -172,8 +202,8 @@ pub(crate) enum Answer {
     },
     Logins {
         logins: Vec<Login>,
-        /// Whether an approved sign-in request of an AI agent may fill this
-        /// frame.
+        /// Whether ZeroPass may start to sign in for an AI agent in this
+        /// frame's tab.
         agent: bool,
     },
     Credential {
@@ -186,8 +216,14 @@ pub(crate) enum Answer {
         #[serde(serialize_with = "secret")]
         code: Zeroizing<String>,
     },
-    /// What an approved sign-in request of an AI agent fills in: nothing
-    /// unless `filled`; the password only if it was asked for.
+    /// Where ZeroPass looks for the sign-in form, signing in for an AI
+    /// agent.
+    AgentRun {
+        request: String,
+        url: String,
+    },
+    /// What ZeroPass fills in, signing in for an AI agent: nothing unless
+    /// `filled`; the password only if it was asked for.
     AgentFill {
         filled: bool,
         #[serde(serialize_with = "secret", skip_serializing_if = "is_empty")]
@@ -352,13 +388,47 @@ mod tests {
         );
         assert_eq!(
             envelope(
-                r#"{"id":2,"type":"agent_fill","origin":"https://example.com","password":true}"#
+                r#"{"id":2,"type":"agent_fill","origin":"https://example.com","password":true,"request":"ab"}"#
             )
             .request,
             Request::AgentFill {
                 origin: "https://example.com".to_owned(),
                 top: String::new(),
                 password: true,
+                request: "ab".to_owned(),
+            }
+        );
+        assert_eq!(
+            envelope(r#"{"id":3,"type":"agent_start","origin":"https://example.com"}"#).request,
+            Request::AgentStart {
+                origin: "https://example.com".to_owned(),
+                top: String::new(),
+            }
+        );
+        assert_eq!(
+            envelope(r#"{"id":4,"type":"agent_next","request":"ab"}"#).request,
+            Request::AgentNext {
+                request: "ab".to_owned(),
+                link: String::new(),
+            }
+        );
+        assert_eq!(
+            envelope(
+                r#"{"id":5,"type":"agent_totp","origin":"https://example.com","request":"ab"}"#
+            )
+            .request,
+            Request::AgentTotp {
+                origin: "https://example.com".to_owned(),
+                top: String::new(),
+                request: "ab".to_owned(),
+            }
+        );
+        assert_eq!(
+            envelope(r#"{"id":6,"type":"agent_end","request":"ab","failure":"rejected"}"#).request,
+            Request::AgentEnd {
+                request: "ab".to_owned(),
+                signed_in: false,
+                failure: "rejected".to_owned(),
             }
         );
         for bad in [
@@ -409,6 +479,17 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&name_only).unwrap(),
             r#"{"id":9,"ok":true,"filled":true,"username":"alice"}"#
+        );
+        let run = Reply::new(
+            10,
+            Ok(Answer::AgentRun {
+                request: "ab".to_owned(),
+                url: "https://example.com/login".to_owned(),
+            }),
+        );
+        assert_eq!(
+            serde_json::to_string(&run).unwrap(),
+            r#"{"id":10,"ok":true,"request":"ab","url":"https://example.com/login"}"#
         );
         let done = Reply::new(6, Ok(Answer::Done {}));
         assert_eq!(

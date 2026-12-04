@@ -63,7 +63,7 @@ Native Messaging の形式（4 バイトのネイティブエンディアンの�
 | `type` | 引数 | 応答 | 金庫デーモンへの要求 |
 |---|---|---|---|
 | `status` | — | `vault`（金庫があるか）、`running`（デーモンが動いているか）、`unlocked`（パスワードのドメイン）、`totp`（TOTP のドメインがあるか）、`passkeys`（パスキーのドメインがあるか） | `Status` |
-| `find` | `origin`、`top`（タブの最上位のフレームのオリジン） | `logins`: `id`、`title`、`username`、`match`（`exact` / `site`）。**パスワードは含まない**。`agent`: このフレームに AI の代行入力の許可があるか（§12） | `BridgeFind` |
+| `find` | `origin`、`top`（タブの最上位のフレームのオリジン） | `logins`: `id`、`title`、`username`、`match`（`exact` / `site`）。**パスワードは含まない**。`agent`: このタブで AI のためのログインを始められる許可があるか（§12） | `BridgeFind` |
 | `fill` | `origin`、`top`、`item`（ログインの ID） | `username`、`password` | `BridgeFill` |
 | `totp` | `origin`、`top`、`item`（ログインの ID） | `code`（Windows Hello が尋ねる） | `BridgeTotp` |
 | `compare` | `origin`、`top`、`username`、`password` | `item`（そのページの、その利用者名のログイン。なければ空）、`same`（パスワードも同じか） | `BridgeCompare` |
@@ -71,7 +71,11 @@ Native Messaging の形式（4 バイトのネイティブエンディアンの�
 | `update` | `origin`、`top`、`item`、`password` | — | `BridgeUpdate` |
 | `passkey_create` | `origin`、`top`、`rp_id`、`rp_name`、`user_id`、`user_name`、`user_display_name`、`challenge`、`algorithms`（COSE の番号、好みの順）、`exclude`（ID の一覧） | `credential_id`、`client_data_json`、`attestation_object`、`authenticator_data`、`public_key`、`algorithm`（Windows Hello が尋ねる） | `PasskeyCreate`（`passkey.md` §9） |
 | `passkey_get` | `origin`、`top`、`rp_id`、`challenge`、`allow`（ID の一覧）、`chosen`（選んだ候補の ID。なければ空） | `credential_id`、`client_data_json`、`authenticator_data`、`signature`、`user_handle`、または `choices`（`credential_id`、`user_name`、`display_name`）（Windows Hello が尋ねる。選んだ候補の送り直しを除く） | `PasskeyGet` |
-| `agent_fill` | `origin`、`top`、`password`（ページにパスワード欄があるか） | `filled`（許可があったか）。あれば `username` と、`password` を求めたときは `password`（§12） | `BridgeAgentFill` |
+| `agent_start` | `origin`、`top` | `request`（要求の ID）と `url`（開く URL）。始められなければ空 | `BridgeAgentStart` |
+| `agent_next` | `request`、`link`（見つけたログインのリンク。なければ空） | `url`。候補が尽きたら空 | `BridgeAgentNext` |
+| `agent_fill` | `origin`、`top`、`request`、`password`（パスワードも求めるか） | `filled`（入れてよいか）。よければ `username` と、`password` を求めたときは `password`（§12） | `BridgeAgentFill` |
+| `agent_totp` | `origin`、`top`、`request` | `code`（Windows Hello が尋ねる） | `BridgeAgentTotp` |
+| `agent_end` | `request`、`signed_in`、`failure` | — | `BridgeAgentEnd` |
 | `open_app` | — | — | （なし。デスクトップアプリを起動する） |
 
 - エラーの `code` は IPC のエラーコード（`ipc.md` §4.2。`Locked`、`NoVault` など）か、ブリッジのもの（`NotRunning`: 金庫デーモンが動いていない、`BadRequest`）。
@@ -81,17 +85,17 @@ Native Messaging の形式（4 バイトのネイティブエンディアンの�
 
 ## 4. 金庫デーモンの要求（拡張ブリッジの役割）
 
-番号 100〜111 を使う（`ipc.md` §4.3）。100〜106 を使用中。
+番号 100〜111 を使う（`ipc.md` §4.3）。100〜110 を使用中。
 
 | 番号 | 要求 | 応答 | 内容 |
 |---|---|---|---|
-| 100 | `BridgeFind { origin, top_origin }` | `BridgeLogins`（応答 24） | `origin` に一致するログイン（§5）。ID、題名、利用者名、一致の度合い。パスワードの要らない場面でも、**秘密は含まない**。`agent`: このフレームに使える AI の代行入力の許可があるか（§12） |
+| 100 | `BridgeFind { origin, top_origin }` | `BridgeLogins`（応答 24） | `origin` に一致するログイン（§5）。ID、題名、利用者名、一致の度合い。パスワードの要らない場面でも、**秘密は含まない**。`agent`: このタブで AI のためのログインを始められる許可があるか（§12） |
 | 101 | `BridgeFill { origin, item_id, top_origin }` | `BridgeCredential`（応答 25） | ログイン 1 件の利用者名とパスワード。そのログインが `origin` に一致しなければ `DENIED` |
 | 102 | `BridgeTotp { origin, top_origin, item_id }` | `TotpCodeReply` | ログインがページに一致すれば、TOTP のドメインを**施錠してから鍵エージェントで解錠し直し**（毎回 Windows Hello）、そのログインに結び付いた TOTP のコードを返す。結び付いたものがなければ `ITEM_NOT_FOUND` |
 | 103 | `BridgeSave { origin, top_origin, title, username, password }` | `ItemAdded` | ページのオリジンを URL とするログインを加える |
 | 104 | `BridgeUpdate { origin, top_origin, item_id, password }` | `Done` | ページに一致するログインのパスワードを置き換える |
 | 105 | `BridgeCompare { origin, top_origin, username, password }` | `BridgeComparison`（応答 26） | ページに一致し、利用者名が同じログインと、そのパスワードが同じか |
-| 106 | `BridgeAgentFill { origin, top_origin, password }` | `BridgeCredential`（応答 25）か `Done` | AI の代行入力（§12）。このフレームに使える許可があれば利用者名と、`password` ならパスワードも返し、パスワードを返したら許可を使用済みにする。許可がなければ `Done` |
+| 106〜110 | `BridgeAgentFill`・`BridgeAgentStart`・`BridgeAgentNext`・`BridgeAgentTotp`・`BridgeAgentEnd` | | AI のためのログイン（§12、`broker.md` §7、§9） |
 
 拡張ブリッジの役割が呼べるのは、`Hello`、`Status`、この表の要求だけである。パスワードのドメインが施錠されていれば `LOCKED`。
 
@@ -222,14 +226,14 @@ ZeroPass は何も表示せず、元の関数がそのまま答える。
 - **ページの世界**: 置き換えたスクリプトはページと同じ世界で動くので、ページのスクリプトはそれを見たり、さらに置き換えたりできる。できるのは、そのページ自身の要求（そのページの RP のパスキー）に関わることだけで、ほかのサイトのパスキーには触れられない（オリジンはブラウザが決め、照合は金庫デーモンが行う）。
 - 乗っ取られた拡張とブリッジの限界は §10 と同じ（オリジンを偽れば、別のサイトのパスキーで署名させられる。署名のたびに Windows Hello が利用者を確かめることは変わらない）。
 
-## 12. AI の代行入力（P7-04）
+## 12. AI のためのログイン（P7-04、P7-06 で改めた）
 
-AI エージェントのログインを、利用者が手元の端末で承認したとき（`broker.md` §6）、拡張はそのログイン画面に利用者名とパスワードを入れる。許可（`broker.md` §5.3）は金庫デーモンが持ち、拡張は持たない。
+AI エージェントのログインを利用者が承認したとき（`broker.md` §6）、拡張は、AI がログイン画面を開いたタブで、ZeroPass としてログインする: ZeroPass の選んだログイン画面を開き、入力して送信し、ログインできたかを確かめる（`broker.md` §7）。許可と、開く URL の選択は金庫デーモンが持つ。拡張は、ページを見て、渡されたものを入れ、結果を伝えるだけである。
 
-- **尋ねるとき**: content script は、ログインのフォーム（§7 のパスワード欄、または利用者名だけの段階の欄）が見えたとき、background に `agent_fill` を尋ねる。ページの読み込みの後、DOM の変化でフォームが現れたとき、欄にフォーカスして `find` の答えの `agent` が真のとき、である。同じフォームについては、パスワード欄の有無が変わったときだけ尋ね直す。尋ねる間隔は 2 秒以上空ける。
-- **答え**: 許可がなければ何も入れない。あれば、§7 の入力の条件 2〜4（同じサイトのフレーム、見えて有効な欄、パスワードは `type=password` の欄だけ）で入れる。条件 1（利用者の操作）の代わりが、利用者の承認した許可である。パスワード欄がなければ利用者名だけを入れ、許可は残る（2 段階のログイン）。
-- **パスワードは送信のときに**: パスワード欄には代わりの文字（`•` の並び。欄の `maxlength` を超えない）を入れ、本物は content script のメモリにだけ持つ。フォームが送られるとき（フォームのボタンのクリック。ただしパスワードの表示の切り替えは除く。フォームの欄での Enter。フォームの `submit` イベント）、`window` の捕捉段階で、ページの処理より先に本物に入れ替える（`input`・`change` イベントも送る）。持つのは入れ替えまで、または 2 分まで。欄の値が代わりの文字のままのときだけ入れ替える。理由は `broker.md` §7.2（AI のブラウザ操作の道具には、欄の値を読んでページの写しを作るものがある）。
-- **入れないもの**: ワンタイムコード（`broker.md` §7.3）。パスキーは対象外。
-- **送信しない**: フォームの送信は AI が行う。送信を検出したときの保存・更新の提案（§8）は、入れ替えた後のものと金庫のものが同じなので出ない。代わりの文字のまま送られたフォームについては、提案しない。
-- **ほかのフレーム**: 許可のオリジンと同じオリジンのフレームで、最上位のフレームが同じサイトのものだけ（金庫デーモンが確かめる）。
-- 代行入力の値も、§1 の 1 のとおり、フォームに入れたら捨てる。
+- **始めるとき**: 最上位のフレームの content script は、ログインのフォーム（`broker.md` §7.3 の `signin`・`username`・`password`・`code`）が見えたとき、background に `agent_start` を尋ねる。ページの読み込みの後、DOM の変化でフォームが現れたとき、欄にフォーカスして `find` の答えの `agent` が真のとき、である。同じフォームについては 1 度だけ。尋ねる間隔は 2 秒以上空ける。background は、ブラウザの伝えるフレームの番号（`frameId` が 0）で最上位のフレームであることを確かめ、ブリッジに `agent_start` を送り（`top` は空）、ログインが始まれば、そのタブを覚えて、返った URL をそのタブで開く（`tabs.update`）。
+- **進め方**: ログイン中のタブの最上位のフレームの content script は、読み込みのたびに background に尋ね、ログイン中なら、ページの見え方（`broker.md` §7.3）を、落ち着くたびに background に伝える。background は、見え方と、それまでに送った段階から次を決め、content script に指図する: 入れて送る（利用者名とパスワード、ワンタイムコード）、空にする、待つ。次の URL を開くときは、background がブリッジに `agent_next` を尋ねて、そのタブで開く。ログインのリンク（`broker.md` §7.2 の 2）は content script が探して伝える。ほかのページへ移り始めたページ（`beforeunload`）は、移る間（最長 10 秒）見え方を伝えない。開いたページ、送ったフォームのページが 30 秒たっても見え方を伝えなければ、何もないページとみなす（送る前なら次の URL、送った後なら `rejected`）。
+- **入れる値**: background がブリッジに `agent_fill`（利用者名とパスワード）か `agent_totp`（ワンタイムコード。Windows Hello が尋ねる）を尋ね、content script に渡す。content script は欄に入れて送信したら、値を捨てる（§1 の 1）。
+- **終わるとき**: background はブリッジに `agent_end` を送り、タブを忘れる。失敗のときは、先に content script に欄を空にさせる。タブが閉じられたら `left`、始まってから 3 分で `timeout`。
+- **入れるフレーム**: そのタブの最上位のフレームだけ（`iframe` には入れない）。ページがログインに一致するかは、金庫デーモンが入れるたびに確かめる。
+- **提案しない**: ZeroPass が送ったフォームについては、保存・更新の提案（§8）を出さない（送信は利用者の操作でない）。
+- 0.1 の代わりの文字と送信の瞬間の入れ替えは、やめた（`broker.md` §7 の冒頭）。

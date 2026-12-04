@@ -164,7 +164,7 @@ Protocol Buffers で定義する。定義の正本は `crates/zp-ipc/src/proto.r
 | 役割 | この版で呼べる要求 |
 |---|---|
 | UI | すべて |
-| 拡張ブリッジ | `Hello`、`Status`、`BridgeFind`・`BridgeFill`・`BridgeTotp`・`BridgeSave`・`BridgeUpdate`・`BridgeCompare`（`extension.md` §4。ページのオリジンに一致したログインを 1 件ずつ。一覧・項目の取得・解錠はできない）、`BridgeAgentFill`（`extension.md` §12。AI の代行入力の許可があるときだけ）、`PasskeyCreate`・`PasskeyGet`（`passkey.md` §9。そのページの RP のパスキーだけ） |
+| 拡張ブリッジ | `Hello`、`Status`、`BridgeFind`・`BridgeFill`・`BridgeTotp`・`BridgeSave`・`BridgeUpdate`・`BridgeCompare`（`extension.md` §4。ページのオリジンに一致したログインを 1 件ずつ。一覧・項目の取得・解錠はできない）、`BridgeAgentFill`・`BridgeAgentStart`・`BridgeAgentNext`・`BridgeAgentTotp`・`BridgeAgentEnd`（`extension.md` §12、`broker.md` §7。AI のためのログインの許可があるときだけ）、`PasskeyCreate`・`PasskeyGet`（`passkey.md` §9。そのページの RP のパスキーだけ） |
 | Agent Broker | `Hello`、`Status`、`AgentLogins`・`AgentRequestLogin`・`AgentRequestStatus`・`AgentCancel`（§15。ログインのメタデータと要求の状態だけ。秘密を含む応答はない） |
 | 同期 | `Hello`、`Status`、同期の要求（§10） |
 | 鍵エージェント | `Hello`、`KeyAgentAttach`（§13）だけ |
@@ -193,7 +193,7 @@ UI は `KeyAgentAttach` を出せない。鍵エージェントの役割は、�
 - 自動施錠（`crypto.md`）はデーモンが行う。クライアントが何もしなくても、時間が来れば施錠される。デーモンは 1 秒ごとに期限を調べ、過ぎたドメインの鍵をメモリから消す。
 - マスターパスワードを変えると、パスワードのドメインは施錠される。古いパスワードで解錠した状態を、新しいパスワードの下に持ち越さない。
 - デーモンが終了すると、すべてのドメインが施錠される。
-- Agent Broker の役割の要求と、拡張ブリッジの `BridgeAgentFill` は、鍵を使っても自動施錠の時計を進めない（§15）。AI の要求が金庫を開いたままにしないためである。
+- Agent Broker の役割の要求と、拡張ブリッジの `BridgeAgent*` は、鍵を使っても自動施錠の時計を進めない（§15）。AI の要求が金庫を開いたままにしないためである。
 
 ## 8. デーモンの起動と終了
 
@@ -468,5 +468,5 @@ AI エージェントのログイン要求（`broker.md`）。番号 48〜55 を
 | 55 | `AgentLog` | UI | `AgentRequestList` | 監査ログ（金庫のアイテム） |
 
 - `BUSY`（26）: ほかの要求が利用者の答えを待っている、または前の要求が承認されずに終わってから 60 秒たっていない。`RATE_LIMITED`（27）: この 1 時間の要求、または一覧したサイトが上限に達した。
-- Agent Broker の役割の要求と、拡張ブリッジの `BridgeAgentFill` は、鍵を使っても自動施錠の時計を進めない（§7、`broker.md` §5.4）。
+- Agent Broker の役割の要求と、拡張ブリッジの `BridgeAgent*` は、鍵を使っても自動施錠の時計を進めない（§7、`broker.md` §5.4）。
 - Agent Broker の役割が受け取りうる応答（`HelloReply`・`StatusReply`・`AgentLoginList`・`AgentRequestState`・`Error`）には、秘密を入れる欄がない。

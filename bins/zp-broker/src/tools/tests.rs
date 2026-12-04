@@ -235,8 +235,67 @@ fn a_request_waits_for_the_users_answer() {
             origin: "https://github.com".into(),
             item_id: vec![0xcd; 16],
             agent: AGENT.into(),
+            page: "https://github.com/login".into(),
         })
     );
+}
+
+#[test]
+fn the_status_waits_until_zeropass_has_signed_in() {
+    // Approved, then signing in, then signed in: the status waits through
+    // the first two, and the request only through the user's answer.
+    let polls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&polls);
+    let fake = Fake::new(move |_| {
+        Ok(match counted.fetch_add(1, Ordering::SeqCst) {
+            0..=2 => state(AgentState::Approved, 100_000),
+            3..=5 => state(AgentState::SigningIn, 170_000),
+            _ => state(AgentState::SignedIn, 0),
+        })
+    });
+    let timing = Timing {
+        wait: Duration::from_secs(10),
+        poll: Duration::from_millis(5),
+    };
+    let told = run(&fake, timing, &login_status()).unwrap();
+    assert_eq!(told["state"], json!("signed_in"));
+    assert!(told.get("expires_in_seconds").is_none(), "{told}");
+    assert!(told.get("failure").is_none(), "{told}");
+    assert_eq!(polls.load(Ordering::SeqCst), 7);
+    let fake = Fake::new(|_| Ok(state(AgentState::Approved, 100_000)));
+    let told = run(&fake, timing, &request_login(None)).unwrap();
+    assert_eq!(told["state"], json!("approved"));
+    assert_eq!(fake.asked().lock().unwrap().len(), 1);
+    // Signing in for longer than the wait: told so.
+    let fake = Fake::new(|_| Ok(state(AgentState::SigningIn, 150_000)));
+    let told = run(&fake, quick(), &login_status()).unwrap();
+    assert_eq!(told["state"], json!("signing_in"));
+    assert_eq!(told["expires_in_seconds"], json!(150));
+    assert!(told["next_step"].as_str().unwrap().contains("login_status"));
+}
+
+#[test]
+fn a_failure_is_told_with_its_reason_and_what_to_do() {
+    for (reported, told_as, says) in [
+        ("no_form", "no_form", "sign-in page"),
+        ("rejected", "rejected", "did not accept"),
+        ("needs_user", "needs_user", "finish signing in"),
+        ("not_sent", "not_sent", "no way to send"),
+        ("left", "left", "closed"),
+        ("timeout", "timeout", "too long"),
+        ("something new", "rejected", "did not accept"),
+    ] {
+        let response::Body::AgentRequestState(mut failed) = state(AgentState::Failed, 0) else {
+            unreachable!()
+        };
+        failed.failure = reported.into();
+        let told = request_state(&failed);
+        assert_eq!(told["state"], json!("failed"));
+        assert_eq!(told["failure"], json!(told_as), "{reported}");
+        let next = told["next_step"].as_str().unwrap();
+        assert!(next.contains(says), "{reported}: {next}");
+        assert!(!next.contains(reported) || reported == told_as, "{next}");
+    }
 }
 
 #[test]
@@ -436,6 +495,9 @@ fn every_state_comes_with_a_next_step() {
     for (current, name, expires) in [
         (AgentState::Pending, "pending", true),
         (AgentState::Approved, "approved", true),
+        (AgentState::SigningIn, "signing_in", true),
+        (AgentState::SignedIn, "signed_in", false),
+        (AgentState::Failed, "failed", false),
         (AgentState::Used, "used", false),
         (AgentState::Denied, "denied", false),
         (AgentState::Expired, "expired", false),

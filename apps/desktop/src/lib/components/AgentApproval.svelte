@@ -61,9 +61,12 @@
   function describe(state: AgentRequest | null): string {
     switch (state?.state) {
       case "approved":
+      case "signing_in":
+      case "signed_in":
+      case "failed":
       case "used":
         return state.decided_here
-          ? "Approved. When the sign-in page of this site opens in the browser with the ZeroPass extension, ZeroPass fills in this login once, within 2 minutes."
+          ? "Approved. When the AI opens this site in its browser with the ZeroPass extension, ZeroPass signs in there with this login, once, within 2 minutes."
           : "Approved on another device.";
       case "denied":
         return state.decided_here ? "Denied." : "Denied on another device.";
@@ -80,7 +83,7 @@
 
   function finish(state: AgentRequest | null) {
     if (result) return;
-    approved = state?.state === "approved" || state?.state === "used";
+    approved = ["approved", "signing_in", "signed_in", "failed", "used"].includes(state?.state ?? "");
     result = describe(state);
     closeTimer = setTimeout(onclose, CLOSE_AFTER_MS);
   }
@@ -155,9 +158,10 @@
       <dd class="mono">{minutesLeft(remaining)}</dd>
     </dl>
     <p>
-      If you approve, ZeroPass fills this login's user name and password into the sign-in page of this
-      site, once, within 2 minutes. The AI does not see the password. After signing in, the AI can use
-      your account on this site.
+      If you approve, ZeroPass signs in to this site for the AI, once, within 2 minutes: in the AI's
+      browser, it opens the sign-in page, fills in this login's user name and password, sends them and
+      checks that it worked. If the site asks for a one-time code, ZeroPass asks you again first. The AI
+      is not given the password. After signing in, the AI can use your account on this site.
     </p>
     <p class="strong">Approve only if you asked an AI agent to sign in just now.</p>
     {#if !hardware}

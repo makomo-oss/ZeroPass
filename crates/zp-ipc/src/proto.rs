@@ -65,9 +65,10 @@ pub enum AgentState {
     Unspecified = 0,
     /// Waiting for the user.
     Pending = 1,
-    /// Approved; the password has not been filled yet.
+    /// Approved; ZeroPass has not started to sign in yet.
     Approved = 2,
-    /// The password was filled into the page.
+    /// The password was filled into the page, for the agent to send (the
+    /// delegated filling of version 0.1, no longer made).
     Used = 3,
     /// The user denied it.
     Denied = 4,
@@ -77,6 +78,12 @@ pub enum AgentState {
     Cancelled = 6,
     /// The user took it back, or locked the vault.
     Revoked = 7,
+    /// ZeroPass is signing in, in the agent's browser (`docs/spec/broker.md` §7).
+    SigningIn = 8,
+    /// ZeroPass signed in.
+    SignedIn = 9,
+    /// ZeroPass could not sign in; why is told apart (§7.4).
+    Failed = 10,
 }
 
 /// What a connected client is allowed to do (`docs/spec/ipc.md` §5).
@@ -195,7 +202,7 @@ pub struct Request {
     /// (`docs/spec/ipc.md` §4.3).
     #[prost(
         oneof = "request::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 106, 112, 113, 114"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 64, 65, 66, 80, 81, 82, 83, 96, 97, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 112, 113, 114"
     )]
     pub body: Option<request::Body>,
 }
@@ -353,6 +360,21 @@ pub mod request {
         /// for, if the frame may have it (`docs/spec/broker.md` §7).
         #[prost(message, tag = "106")]
         BridgeAgentFill(super::BridgeAgentFill),
+        /// Extension bridge: starts signing in for an AI agent whose request
+        /// was approved, in the tab that asks (`docs/spec/broker.md` §7.1).
+        #[prost(message, tag = "107")]
+        BridgeAgentStart(super::BridgeAgentStart),
+        /// Extension bridge: the next page to look for the sign-in form on
+        /// (`docs/spec/broker.md` §7.2).
+        #[prost(message, tag = "108")]
+        BridgeAgentNext(super::BridgeAgentNext),
+        /// Extension bridge: the one-time code of the login being signed in
+        /// to for an AI agent, after the user is verified anew (§7.5).
+        #[prost(message, tag = "109")]
+        BridgeAgentTotp(super::BridgeAgentTotp),
+        /// Extension bridge: how signing in for an AI agent ended (§7.1).
+        #[prost(message, tag = "110")]
+        BridgeAgentEnd(super::BridgeAgentEnd),
         /// Makes a passkey for a web page (`navigator.credentials.create`,
         /// `docs/spec/passkey.md` §9). The user is verified anew.
         #[prost(message, tag = "64")]
@@ -1040,7 +1062,7 @@ pub struct Response {
     /// The response.
     #[prost(
         oneof = "response::Body",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36"
     )]
     pub body: Option<response::Body>,
 }
@@ -1162,6 +1184,9 @@ pub mod response {
         /// Answer to `AgentPending` and `AgentLog`.
         #[prost(message, tag = "35")]
         AgentRequestList(super::AgentRequestList),
+        /// Answer to `BridgeAgentStart` and `BridgeAgentNext`.
+        #[prost(message, tag = "36")]
+        BridgeAgentRun(super::BridgeAgentRun),
     }
 }
 
@@ -1604,6 +1629,10 @@ pub struct AgentRequestLogin {
     /// The name the agent's MCP client gives itself.
     #[prost(string, tag = "3")]
     pub agent: String,
+    /// The URL the agent names, as it named it: the last page to look for
+    /// the sign-in form on (`docs/spec/broker.md` §7.2).
+    #[prost(string, tag = "4")]
+    pub page: String,
 }
 
 /// Agent broker: where a sign-in request stands, now.
@@ -1668,6 +1697,9 @@ pub struct AgentRequestState {
     /// and so shows this one (`docs/spec/broker.md` §6.2).
     #[prost(bool, tag = "14")]
     pub approver: bool,
+    /// Why ZeroPass could not sign in, if it could not (`docs/spec/broker.md` §7.4).
+    #[prost(string, tag = "15")]
+    pub failure: String,
 }
 
 /// UI: the sign-in requests this device received that wait for the user or
@@ -1868,21 +1900,90 @@ pub struct BridgeCompare {
     pub password: String,
 }
 
-/// A login form of a frame, which an approved sign-in request of an AI agent
-/// may fill (`docs/spec/broker.md` §7). Answered with [`BridgeCredential`]
-/// if it may, `Done` otherwise.
+/// A sign-in form that ZeroPass is about to fill for an AI agent
+/// (`docs/spec/broker.md` §7.1). Answered with [`BridgeCredential`] if it
+/// may be filled, `Done` otherwise.
 #[derive(Clone, PartialEq, Message)]
 pub struct BridgeAgentFill {
+    /// The frame's origin.
+    #[prost(string, tag = "1")]
+    pub origin: String,
+    /// The origin of the tab's top frame; empty for a top frame (the only
+    /// frame that is filled).
+    #[prost(string, tag = "2")]
+    pub top_origin: String,
+    /// Whether the password is wanted too: it is given once.
+    #[prost(bool, tag = "3")]
+    pub password: bool,
+    /// The request being signed in for (16 bytes).
+    #[prost(bytes = "vec", tag = "4")]
+    pub request_id: Vec<u8>,
+}
+
+/// A tab whose top frame shows a sign-in form: if an approved request of an
+/// AI agent is for its site, ZeroPass starts to sign in there
+/// (`docs/spec/broker.md` §7.1). Answered with [`BridgeAgentRun`], or `Done`.
+#[derive(Clone, PartialEq, Message)]
+pub struct BridgeAgentStart {
     /// The frame's origin.
     #[prost(string, tag = "1")]
     pub origin: String,
     /// The origin of the tab's top frame; empty for a top frame.
     #[prost(string, tag = "2")]
     pub top_origin: String,
-    /// Whether the form has a password field: only then is the password
-    /// given, and the approval used up.
-    #[prost(bool, tag = "3")]
-    pub password: bool,
+}
+
+/// The page opened last has no sign-in form: the next to open
+/// (`docs/spec/broker.md` §7.2). Answered with [`BridgeAgentRun`], or
+/// `Done` when there is none left.
+#[derive(Clone, PartialEq, Message)]
+pub struct BridgeAgentNext {
+    /// The request being signed in for (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    /// A link to sign in that the page shows; empty if none.
+    #[prost(string, tag = "2")]
+    pub link: String,
+}
+
+/// The one-time code for the login being signed in to (`docs/spec/broker.md`
+/// §7.5). Answered with `TotpCode` after the user is verified anew.
+#[derive(Clone, PartialEq, Message)]
+pub struct BridgeAgentTotp {
+    /// The request being signed in for (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    /// The frame's origin.
+    #[prost(string, tag = "2")]
+    pub origin: String,
+    /// The origin of the tab's top frame; empty for a top frame.
+    #[prost(string, tag = "3")]
+    pub top_origin: String,
+}
+
+/// How signing in for an AI agent ended (`docs/spec/broker.md` §7.1, §7.4).
+#[derive(Clone, PartialEq, Message)]
+pub struct BridgeAgentEnd {
+    /// The request being signed in for (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    /// Whether ZeroPass signed in.
+    #[prost(bool, tag = "2")]
+    pub signed_in: bool,
+    /// Why not (§7.4), if not.
+    #[prost(string, tag = "3")]
+    pub failure: String,
+}
+
+/// Where to look for the sign-in form, for a request being signed in for.
+#[derive(Clone, PartialEq, Message)]
+pub struct BridgeAgentRun {
+    /// The request (16 bytes).
+    #[prost(bytes = "vec", tag = "1")]
+    pub request_id: Vec<u8>,
+    /// The address to open.
+    #[prost(string, tag = "2")]
+    pub url: String,
 }
 
 /// Answer to [`BridgeCompare`].
@@ -2187,6 +2288,7 @@ mod tests {
                 origin: "https://example.com".into(),
                 item_id: vec![5; 16],
                 agent: "claude-code 2.1.0".into(),
+                page: "https://example.com/login".into(),
             })),
         };
         let bytes = request.encode_to_vec();
@@ -2234,5 +2336,58 @@ mod tests {
         };
         let bytes = list.encode_to_vec();
         assert_eq!(Response::decode(bytes.as_slice()).unwrap(), list);
+    }
+
+    #[test]
+    fn signing_in_for_an_agent_round_trips() {
+        let id = vec![1; 16];
+        for request in [
+            request::Body::BridgeAgentFill(BridgeAgentFill {
+                origin: "https://example.com".into(),
+                top_origin: String::new(),
+                password: true,
+                request_id: id.clone(),
+            }),
+            request::Body::BridgeAgentStart(BridgeAgentStart {
+                origin: "https://example.com".into(),
+                top_origin: String::new(),
+            }),
+            request::Body::BridgeAgentNext(BridgeAgentNext {
+                request_id: id.clone(),
+                link: "https://example.com/login".into(),
+            }),
+            request::Body::BridgeAgentTotp(BridgeAgentTotp {
+                request_id: id.clone(),
+                origin: "https://example.com".into(),
+                top_origin: String::new(),
+            }),
+            request::Body::BridgeAgentEnd(BridgeAgentEnd {
+                request_id: id.clone(),
+                signed_in: false,
+                failure: "rejected".into(),
+            }),
+        ] {
+            let request = Request {
+                body: Some(request),
+            };
+            let bytes = request.encode_to_vec();
+            assert_eq!(Request::decode(bytes.as_slice()).unwrap(), request);
+        }
+        for reply in [
+            response::Body::BridgeAgentRun(BridgeAgentRun {
+                request_id: id.clone(),
+                url: "https://example.com/".into(),
+            }),
+            response::Body::AgentRequestState(AgentRequestState {
+                request_id: id,
+                state: AgentState::Failed as i32,
+                failure: "needs_user".into(),
+                ..AgentRequestState::default()
+            }),
+        ] {
+            let reply = Response { body: Some(reply) };
+            let bytes = reply.encode_to_vec();
+            assert_eq!(Response::decode(bytes.as_slice()).unwrap(), reply);
+        }
     }
 }

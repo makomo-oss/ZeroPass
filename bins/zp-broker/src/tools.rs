@@ -17,7 +17,7 @@ use crate::app::App;
 use crate::daemon::{Daemon, Failure};
 
 /// How long `request_login` and `login_status` wait while the user has not
-/// answered.
+/// answered, or while ZeroPass signs in.
 pub(crate) const WAIT: Duration = Duration::from_secs(45);
 /// How often they ask the daemon meanwhile.
 pub(crate) const POLL: Duration = Duration::from_millis(500);
@@ -42,7 +42,7 @@ impl Default for Timing {
 pub(crate) fn definitions() -> Value {
     let url = json!({
         "type": "string",
-        "description": "The address of the sign-in page, or its origin (https://example.com). Only the origin counts.",
+        "description": "The address of the site's sign-in page, or its origin (https://example.com). The origin says which logins may be used; ZeroPass may open the page, if the login does not say where to sign in.",
     });
     let id = |what: &str| {
         json!({
@@ -57,7 +57,11 @@ pub(crate) fn definitions() -> Value {
             "request_id": { "type": "string" },
             "state": {
                 "type": "string",
-                "enum": ["pending", "approved", "used", "denied", "expired", "cancelled", "revoked"],
+                "enum": ["pending", "approved", "signing_in", "signed_in", "failed", "used", "denied", "expired", "cancelled", "revoked"],
+            },
+            "failure": {
+                "type": "string",
+                "enum": ["no_form", "rejected", "needs_user", "not_sent", "left", "timeout"],
             },
             "site": { "type": "string" },
             "login_id": { "type": "string" },
@@ -107,7 +111,7 @@ pub(crate) fn definitions() -> Value {
         {
             "name": "request_login",
             "title": "Request a sign-in",
-            "description": "Ask the user to let you sign in to a website with one of their logins. The user answers on their own device. Once approved, open or reload the site's sign-in page in the browser with the ZeroPass extension: ZeroPass fills in the user name and puts a stand-in (dots) into the password field; submit the form as it is, and ZeroPass puts the password in as the form is sent. You never receive the password. Waits up to 45 seconds for the user's answer.",
+            "description": "Ask the user to let ZeroPass sign you in to a website with one of their logins. The user answers on their own device. Once approved, open or reload the site's sign-in page in the browser with the ZeroPass extension and call login_status: ZeroPass opens the sign-in page in that tab, fills in the form, sends it and checks that it worked. Do not touch the tab until it is done. You never receive the password. Waits up to 45 seconds for the user's answer.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -129,7 +133,7 @@ pub(crate) fn definitions() -> Value {
         {
             "name": "login_status",
             "title": "Sign-in request status",
-            "description": "The state of a sign-in request. While the user has not answered, waits up to 45 seconds for an answer.",
+            "description": "The state of a sign-in request. While the user has not answered, or while ZeroPass signs in, waits up to 45 seconds for that to change.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "request_id": id("The request, from request_login.") },
@@ -147,7 +151,7 @@ pub(crate) fn definitions() -> Value {
         {
             "name": "cancel_login",
             "title": "Cancel a sign-in request",
-            "description": "Take back a sign-in request that waits for the user, or that was approved and not used yet.",
+            "description": "Take back a sign-in request that waits for the user, or that was approved and ZeroPass has not started to sign in for yet.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "request_id": id("The request, from request_login.") },
@@ -378,9 +382,12 @@ fn next_step(state: AgentState, site: &str, seconds: u64) -> String {
     match state {
         AgentState::Pending => "The user has not answered yet. Call login_status with this request_id to wait for the answer.".to_owned(),
         AgentState::Approved => format!(
-            "Open or reload the sign-in page of {site} in the browser with the ZeroPass extension. ZeroPass fills in the user name and puts a stand-in (dots) into the password field; submit the form as it is, and ZeroPass puts the password in as the form is sent. This works once, within {seconds} seconds. ZeroPass does not fill in one-time codes: ask the user for those."
+            "Open or reload the sign-in page of {site} in the browser with the ZeroPass extension, then call login_status with this request_id. ZeroPass opens the sign-in page again in that tab, fills in the form, sends it and checks that it worked; do not touch the tab until it is done. ZeroPass must start within {seconds} seconds."
         ),
-        AgentState::Used => "ZeroPass filled in the sign-in form. Submit it as it is, with the stand-in (dots) in the password field, if it is not submitted yet.".to_owned(),
+        AgentState::SigningIn => "ZeroPass is signing in. Do not touch the tab; call login_status with this request_id to wait until it is done.".to_owned(),
+        AgentState::SignedIn => format!("You are signed in to {site}. Go on in the same tab."),
+        AgentState::Failed => "ZeroPass could not sign in.".to_owned(),
+        AgentState::Used => "ZeroPass filled in the sign-in form.".to_owned(),
         AgentState::Denied => "The user denied this request. Do not ask again; check with the user.".to_owned(),
         AgentState::Expired => "The request ran out of time. Tell the user before asking again.".to_owned(),
         AgentState::Cancelled => "The request was cancelled.".to_owned(),
@@ -389,10 +396,46 @@ fn next_step(state: AgentState, site: &str, seconds: u64) -> String {
     }
 }
 
+/// What the agent is to do after a failure, by its reason (§7.4).
+fn failure_step(failure: &str) -> &'static str {
+    match failure {
+        "no_form" => {
+            "ZeroPass found no sign-in form. Do not try again: ask the user to save the address of the site's sign-in page in this login in ZeroPass."
+        }
+        "needs_user" => {
+            "Signing in needs a step ZeroPass cannot take (a code sent by email or SMS, a link, a passkey, another identity provider, or the user closed the prompt). Ask the user to finish signing in in that tab."
+        }
+        "not_sent" => {
+            "ZeroPass found no way to send the sign-in form, and emptied what it filled in. Do not try again; tell the user."
+        }
+        "left" => "The tab was closed while ZeroPass signed in. Tell the user before asking again.",
+        "timeout" => {
+            "Signing in took too long, and ZeroPass emptied what it filled in. Do not try again; tell the user."
+        }
+        _ => {
+            "The site did not accept the sign-in, and ZeroPass emptied what it filled in. Do not try again; tell the user."
+        }
+    }
+}
+
+fn failure_name(failure: &str) -> &'static str {
+    match failure {
+        "no_form" => "no_form",
+        "needs_user" => "needs_user",
+        "not_sent" => "not_sent",
+        "left" => "left",
+        "timeout" => "timeout",
+        _ => "rejected",
+    }
+}
+
 fn state_name(state: AgentState) -> &'static str {
     match state {
         AgentState::Pending => "pending",
         AgentState::Approved => "approved",
+        AgentState::SigningIn => "signing_in",
+        AgentState::SignedIn => "signed_in",
+        AgentState::Failed => "failed",
         AgentState::Used => "used",
         AgentState::Denied => "denied",
         AgentState::Expired => "expired",
@@ -413,8 +456,15 @@ fn request_state(state: &proto::AgentRequestState) -> Value {
         "login_id": hex(&state.item_id),
         "next_step": next_step(current, &state.origin, seconds),
     });
-    if matches!(current, AgentState::Pending | AgentState::Approved) {
+    if matches!(
+        current,
+        AgentState::Pending | AgentState::Approved | AgentState::SigningIn
+    ) {
         told["expires_in_seconds"] = json!(seconds);
+    }
+    if current == AgentState::Failed {
+        told["failure"] = json!(failure_name(&state.failure));
+        told["next_step"] = json!(failure_step(&state.failure));
     }
     told
 }
@@ -457,7 +507,7 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
         let outcome = match call {
             Call::ListLogins { url } => self.list(url),
             Call::RequestLogin { url, login } => match self.request(url, login.as_deref()) {
-                Ok(state) => return self.wait(state, started, cancelled),
+                Ok(state) => return self.wait(state, false, started, cancelled),
                 Err(error) => {
                     if error.kind == "locked" || error.kind == "not_running" {
                         self.call_for_unlock();
@@ -466,7 +516,7 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
                 }
             },
             Call::LoginStatus { request } => match self.status(request) {
-                Ok(state) => return self.wait(state, started, cancelled),
+                Ok(state) => return self.wait(state, true, started, cancelled),
                 Err(error) => Err(error),
             },
             Call::CancelLogin { request } => self
@@ -518,6 +568,7 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
                 origin: origin.to_string(),
                 item_id: login.map(<[u8]>::to_vec).unwrap_or_default(),
                 agent: self.agent.to_owned(),
+                page: url.to_owned(),
             }),
             Asking::Request {
                 named: login.is_some(),
@@ -560,16 +611,23 @@ impl<D: Daemon + ?Sized> Tools<'_, D> {
     }
 
     /// Waits while the user has not answered, at most [`Timing::wait`] from
-    /// `started`. With nobody there to answer, starts the desktop
+    /// `started`; with `signing_in`, also while ZeroPass is yet to sign in
+    /// or signs in. With nobody there to answer, starts the desktop
     /// application (§6.2).
     fn wait(
         &self,
         mut state: proto::AgentRequestState,
+        signing_in: bool,
         started: Instant,
         cancelled: &AtomicBool,
     ) -> Option<Result<Value, ToolError>> {
-        while state.state() == AgentState::Pending && started.elapsed() < self.timing.wait {
-            if !state.approver {
+        let waits = |state: AgentState| match state {
+            AgentState::Pending => true,
+            AgentState::Approved | AgentState::SigningIn => signing_in,
+            _ => false,
+        };
+        while waits(state.state()) && started.elapsed() < self.timing.wait {
+            if state.state() == AgentState::Pending && !state.approver {
                 self.app.start();
             }
             if !pause(self.timing.poll, cancelled) {

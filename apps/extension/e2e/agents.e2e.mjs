@@ -1,70 +1,98 @@
-// End-to-end test of the sign-ins of AI agents (docs/spec/broker.md §7,
-// docs/spec/extension.md §12): an agent asks through the real agent broker,
-// the user approves with zp-cli, and the real extension fills the sign-in
-// page in Chromium through the real bridge and vault daemon. The password
-// must reach the site when the form is sent, and nothing an agent reads:
-// the broker's answers and log, the page before it is sent (its HTML, text,
-// accessibility tree, and the ARIA snapshot that Playwright's browser tools
-// hand to agents). Windows only.
+// End-to-end test of ZeroPass signing in for AI agents (docs/spec/broker.md
+// §7, docs/spec/extension.md §12): an agent asks through the real agent
+// broker, the user approves with zp-cli, the agent opens the site in
+// Chromium, and the real extension, bridge and vault daemon sign in: they
+// open the page ZeroPass picks, fill in, send, and tell how it went. On a
+// failure the fields are emptied first. The password must reach the site,
+// and nothing an agent reads: the broker's answers and log, the audit log,
+// the page after signing in. Windows only.
 //
 //   cargo build -p zp-nmh -p zp-vaultd -p zp-cli -p zp-keyagent -p zp-broker
 //   node e2e/agents.e2e.mjs [--headed]
 
 import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { addLogin, bin, cli, expect, failed, finish, launchBrowser, PASSWORD, setUp, step } from "./harness.mjs";
 
-const USER = "agent.user@example.test";
-const SECRET = "agent password 7";
 /** Long enough for the extension to have asked, and filled if it would. */
-const SETTLE_MS = 3000;
-/** What the password field shows until the form is sent (src/lib/agent.ts). */
-const STAND_IN = "\u2022".repeat(12);
+const SETTLE_MS = 4000;
+/** The secret of the one-time codes: "12345678901234567890". */
+const TOTP_URI = "otpauth://totp/Local:carol?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
-const LOGIN_PAGE = `<!doctype html><title>Login</title>
-<form id="login" action="/done" method="post">
+/** The users of the test site, and their passwords. */
+const USERS = {
+  "alice@example.test": "alice password 7",
+  "bob@example.test": "bob password 8",
+  "carol@example.test": "carol password 9",
+  "erin@example.test": "erin password 10",
+};
+/** What ZeroPass keeps for a user the site knows by another password. */
+const WRONG = "an old password 11";
+const SECRETS = [...Object.values(USERS), WRONG];
+
+/** The one-time code of `time` (RFC 6238, SHA-1, 30 seconds, 6 digits). */
+function totp(time) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(time / 30_000)));
+  const mac = createHmac("sha1", Buffer.from("12345678901234567890")).update(counter).digest();
+  const offset = mac[mac.length - 1] & 0x0f;
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+const html = (title, body) => `<!doctype html><title>${title}</title>${body}`;
+const signInForm = (action, error = "") =>
+  html(
+    "Sign in",
+    `${error ? `<p class="error">${error}</p>` : ""}
+<form action="${action}" method="post">
   <label>E-mail <input type="email" name="email" id="email" autocomplete="username"></label>
-  <label>Password <input type="password" name="password" id="password"></label>
+  <label>Password <input type="password" name="password" id="password" autocomplete="current-password"></label>
   <button>Sign in</button>
-</form>
-<p id="typed"></p>
-<script>
-  // Like a framework that keeps its own copy of what was typed.
-  const seen = {};
-  for (const field of document.querySelectorAll("input")) {
-    field.addEventListener("input", () => {
-      seen[field.name] = field.value.length;
-      document.getElementById("typed").textContent = JSON.stringify(seen);
-    });
-  }
-</script>`;
+</form>`,
+  );
+const welcome = (user) => html("Welcome", `<h1>Welcome, ${user}</h1><a href="/logout">Log out</a>`);
+const codePage = (user, error = "") =>
+  html(
+    "Two-factor",
+    `${error ? `<p>${error}</p>` : ""}<form action="/otp" method="post">
+  <input type="hidden" name="email" value="${user}">
+  <label>Code <input id="otp" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6"></label>
+  <button>Verify</button></form>`,
+  );
 
-const DONE_PAGE = `<!doctype html><title>Signed in</title><p>Welcome</p>`;
-
-// The user name first; "Next" shows the password field of the same form.
-const TWO_STEP_PAGE = `<!doctype html><title>Step 1</title>
-<form id="steps">
-  <input type="email" id="email" autocomplete="username">
-  <input type="password" id="password" name="password" hidden>
-  <button id="next" type="button">Next</button>
-  <button id="sign-in" hidden>Sign in</button>
-</form>
-<script>
-  document.getElementById("next").addEventListener("click", () => {
-    document.getElementById("password").hidden = false;
-    document.getElementById("sign-in").hidden = false;
-    document.title = "Step 2";
-  });
-  // A page that signs in from its script, and stays.
-  document.getElementById("steps").addEventListener("submit", (event) => {
-    event.preventDefault();
-    window.sent = new FormData(event.target).get("password");
-    document.title = "submitted";
-  });
-</script>`;
+const PAGES = {
+  // The site's first page: no form, a link to sign in.
+  "/": html("Example", `<h1>Example</h1><a href="/register">Sign up</a> <a href="/login">Log in</a>`),
+  "/login": signInForm("/session"),
+  // Neither a form nor a link.
+  "/nolink": html("Nothing here", `<p>Nothing to see</p>`),
+  "/members/sign-in": signInForm("/session"),
+  // Confirm a password to delete the account: no sign-in.
+  "/account/delete": html(
+    "Delete your account",
+    `<p>Confirm your password to delete your account.</p>
+<form action="/delete" method="post"><input type="password" name="password" id="password"><button>Delete account</button></form>`,
+  ),
+  "/two-step": html(
+    "Step 1",
+    `<form action="/two-step/password" method="post"><input type="email" name="email" id="email" autocomplete="username"><button>Next</button></form>`,
+  ),
+  // No way to send it.
+  "/nosubmit": html(
+    "No button",
+    `<div><input type="email" id="email" autocomplete="username"><input type="password" id="password"></div>`,
+  ),
+  // A form whose script keeps it, whatever is sent.
+  "/stays": html(
+    "Stays",
+    `<form id="form"><input type="email" id="email" autocomplete="username"><input type="password" id="password"><button>Sign in</button></form>
+<script>document.getElementById("form").addEventListener("submit", (event) => event.preventDefault());</script>`,
+  ),
+};
 
 /** A broker as an MCP client starts it: requests in, answers out, one per line. */
 class Broker {
@@ -74,7 +102,6 @@ class Broker {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.next = 1;
-    this.answers = new Map();
     this.waiting = new Map();
     /** Everything the broker wrote, to look for secrets. */
     this.seen = "";
@@ -82,49 +109,30 @@ class Broker {
     createInterface({ input: this.process.stdout }).on("line", (line) => {
       this.seen += `${line}\n`;
       const message = JSON.parse(line);
-      if (message.id === undefined) return;
       const resolve = this.waiting.get(message.id);
-      if (resolve) {
-        this.waiting.delete(message.id);
-        resolve(message);
-      } else {
-        this.answers.set(message.id, message);
-      }
+      this.waiting.delete(message.id);
+      resolve?.(message);
     });
     this.process.stderr.on("data", (data) => (this.log += data));
   }
 
   ask(method, params) {
     const id = this.next++;
-    this.process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    return id;
-  }
-
-  answer(id, ms = 90_000) {
-    if (this.answers.has(id)) {
-      const message = this.answers.get(id);
-      this.answers.delete(id);
-      return Promise.resolve(message);
-    }
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`the broker did not answer request ${id}`)), ms);
+    const answer = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`the broker did not answer ${method}`)), 120_000);
       this.waiting.set(id, (message) => {
         clearTimeout(timer);
         resolve(message);
       });
     });
+    this.process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return answer;
   }
 
-  /** Starts a tool call; `result` reads its outcome. */
-  tool(name, args) {
-    return this.ask("tools/call", { name, arguments: args });
-  }
-
-  async result(id) {
-    const reply = await this.answer(id);
-    const result = reply.result;
-    expect(result && result.structuredContent, `no tool result: ${JSON.stringify(reply)}`);
-    return result.structuredContent;
+  async tool(name, args) {
+    const reply = await this.ask("tools/call", { name, arguments: args });
+    expect(reply.result?.structuredContent, `no tool result: ${JSON.stringify(reply)}`);
+    return reply.result.structuredContent;
   }
 
   close() {
@@ -136,66 +144,85 @@ class Broker {
 const setup = setUp();
 const vault = setup.vault;
 let server;
-/** What the sign-in page last sent to the site. */
-let posted = null;
+/** What the site was sent: the path, the user, and whether the password was right. */
+const posted = [];
 let context;
 let broker;
 try {
   server = createServer((request, response) => {
-    const host = request.headers.host ?? "";
-    if (request.method === "POST" && request.url === "/done") {
+    const send = (page, status = 200) => {
+      response.writeHead(status, { "content-type": "text/html; charset=utf-8" });
+      response.end(page);
+    };
+    if (request.method === "POST") {
       let body = "";
       request.on("data", (chunk) => (body += chunk));
       request.on("end", () => {
-        posted = new URLSearchParams(body);
-        response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-        response.end(DONE_PAGE);
+        const form = new URLSearchParams(body);
+        const user = form.get("email") ?? "";
+        const right = USERS[user] !== undefined && form.get("password") === USERS[user];
+        posted.push({ path: request.url, user, right });
+        switch (request.url) {
+          case "/session":
+            if (!right) return send(signInForm("/session", "Wrong e-mail or password"));
+            return send(user.startsWith("carol") ? codePage(user) : welcome(user));
+          case "/two-step/password":
+            return send(
+              html(
+                "Step 2",
+                `<form action="/session" method="post"><input type="hidden" name="email" value="${user}">
+<label>Password <input type="password" name="password" id="password"></label><button>Sign in</button></form>`,
+              ),
+            );
+          case "/otp": {
+            const now = Date.now();
+            const code = form.get("code");
+            const right = [now - 30_000, now, now + 30_000].some((time) => totp(time) === code);
+            posted.at(-1).right = right;
+            return send(right ? welcome(user) : codePage(user, "Wrong code"));
+          }
+          default:
+            return send(html("Done", `<p>${request.url}</p>`));
+        }
       });
       return;
     }
-    const pages = {
-      "/login": LOGIN_PAGE,
-      "/two-step": TWO_STEP_PAGE,
-      // A page of another site that frames the sign-in page.
-      "/framed": `<!doctype html><title>Framed</title><p>A page of another site</p>
-<iframe id="frame" src="http://127.0.0.1:${port}/login" width="600" height="300"></iframe>`,
-    };
-    const page = pages[request.url ?? ""];
-    response.writeHead(page ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
-    response.end(page ?? `not found on ${host}`);
+    const page = PAGES[(request.url ?? "").split("?")[0]];
+    send(page ?? "not found", page ? 200 : 404);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  // The server answers on 127.0.0.1 only; "localhost" (another site) reaches it too.
-  var port = server.address().port;
+  const port = server.address().port;
   const site = `http://127.0.0.1:${port}`;
+  // "localhost" is another site, on the same server; so is "plain.test",
+  // which unlike those two is not a secure context (plain http).
   const elsewhere = `http://localhost:${port}`;
+  const plain = `http://plain.test:${port}`;
 
-  addLogin(vault, "Local", USER, SECRET, site);
-  addLogin(vault, "Elsewhere", "bob", "elsewhere password", "https://elsewhere.test");
+  // Saved by the extension: the origin only; the first page has a link.
+  const alice = addLogin(vault, "Example", "alice@example.test", USERS["alice@example.test"], site);
+  const bob = addLogin(vault, "Two steps", "bob@example.test", USERS["bob@example.test"], `${plain}/two-step`);
+  const carol = addLogin(vault, "With a code", "carol@example.test", USERS["carol@example.test"], `${site}/login`);
+  cli(vault, ["add", "totp", "--login", carol], [TOTP_URI]);
+  const erin = addLogin(vault, "No link", "erin@example.test", USERS["erin@example.test"], `${site}/nolink`);
+  const dave = addLogin(vault, "Wrong", "alice@example.test", WRONG, `${site}/login`);
+  const frank = addLogin(vault, "No button", "frank@example.test", WRONG, `${site}/nosubmit`);
+  const grace = addLogin(vault, "Stays", "grace@example.test", WRONG, `${site}/stays`);
 
-  context = await launchBrowser(setup.dir, vault);
+  context = await launchBrowser(setup.dir, vault, ["--host-resolver-rules=MAP plain.test 127.0.0.1"]);
   const page = await context.newPage();
   broker = new Broker(vault);
 
-  const fieldValues = (frame = page) =>
-    frame.evaluate(() => ({
-      email: document.getElementById("email")?.value ?? "",
-      password: document.getElementById("password")?.value ?? "",
-    }));
-  const empty = async (frame = page) => {
-    await sleep(SETTLE_MS);
-    const values = await fieldValues(frame);
-    return values.email === "" && values.password === "";
-  };
-  const status = (request) => broker.result(broker.tool("login_status", { request_id: request }));
+  const values = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll("input:not([type=hidden])"), (input) => input.value).filter(Boolean),
+    );
 
-  /** Asks to sign in to the page `path`, and approves it as the user, with zp-cli. */
-  async function approved(path) {
-    const call = broker.tool("request_login", { url: `${site}${path}` });
+  /** Asks to sign in with `login` at `url`, and approves it as the user, with zp-cli. */
+  async function approved(login, url) {
+    const call = broker.tool("request_login", { url, login_id: login });
     let request;
     for (let attempt = 0; attempt < 60 && !request; attempt++) {
-      const listed = cli(vault, ["agent", "pending"]);
-      request = listed
+      request = cli(vault, ["agent", "pending"])
         .split("\n")
         .find((line) => line.includes(" pending "))
         ?.split(/\s+/)[0];
@@ -205,149 +232,141 @@ try {
     // The key agent's development key store stands in for Windows Hello.
     const decided = cli(vault, ["agent", "approve", request], [PASSWORD]);
     expect(decided.includes("approved"), `not approved: ${decided}`);
-    const answer = await broker.result(call);
+    const answer = await call;
     expect(answer.state === "approved" && answer.request_id === request, `the agent got ${JSON.stringify(answer)}`);
     return request;
   }
 
+  /** What the agent is told once ZeroPass is done. */
+  async function outcome(request) {
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const state = await broker.tool("login_status", { request_id: request });
+      if (state.state !== "approved" && state.state !== "signing_in") return state;
+    }
+    throw new Error("ZeroPass did not finish signing in");
+  }
+
+  /** The agent asks, the user approves, the agent opens `opened`: what came of it. */
+  async function signIn(login, url, opened = url) {
+    const request = await approved(login, url);
+    await page.goto(opened);
+    return { request, state: await outcome(request) };
+  }
+
   await step("the broker starts", async () => {
-    const reply = await broker.answer(
-      broker.ask("initialize", {
-        protocolVersion: "2025-06-18",
-        capabilities: {},
-        clientInfo: { name: "e2e-agent", version: "1.0" },
-      }),
-    );
+    const reply = await broker.ask("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "e2e-agent", version: "1.0" },
+    });
     expect(reply.result?.serverInfo, `no initialize result: ${JSON.stringify(reply)}`);
     broker.process.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   });
 
-  await step("nothing is filled before the user approves", async () => {
+  await step("nothing is filled in before the user approves", async () => {
     await page.goto(`${site}/login`);
-    expect(await empty(), "the page was filled without an approval");
-  });
-
-  let request;
-  await step("the agent asks, and the user approves", async () => {
-    request = await approved("/login");
-  });
-
-  await step("an approval fills neither another site nor its page framed by another site", async () => {
-    await page.goto(`${elsewhere}/login`);
-    expect(await empty(), "another site was filled");
-    await page.goto(`${elsewhere}/framed`);
-    const frame = page.frames().find((candidate) => candidate !== page.mainFrame());
-    expect(frame, "the frame did not load");
-    await frame.waitForSelector("#email");
-    expect(await empty(frame), "the sign-in page was filled inside a frame of another site");
-    const state = await status(request);
-    expect(state.state === "approved", `the approval is ${state.state}`);
-  });
-
-  await step("the approved sign-in page gets the user name, and a stand-in for the password", async () => {
-    await page.goto(`${site}/login`);
-    await page.waitForFunction(
-      ({ user, standIn }) =>
-        document.getElementById("email").value === user && document.getElementById("password").value === standIn,
-      { user: USER, standIn: STAND_IN },
-      { timeout: 15_000 },
-    );
-    // The page saw the values arrive, as typed; nothing was submitted.
-    const typed = JSON.parse((await page.locator("#typed").textContent()) || "{}");
-    expect(
-      typed.email === USER.length && typed.password === STAND_IN.length,
-      `the page saw ${JSON.stringify(typed)}`,
-    );
-    expect((await page.title()) === "Login", "the form was submitted");
-    const state = await status(request);
-    expect(state.state === "used", `once filled, the approval is ${state.state}`);
-    // Nothing offered over the form the agent goes on with.
-    expect(
-      await page.evaluate(() => document.querySelector("zeropass-suggestions") === null),
-      "the suggestion list shows",
-    );
-  });
-
-  /** Checks that no part of the page an agent reads holds the password. */
-  async function nothingToRead(frame = page) {
-    const html = await frame.content();
-    expect(!html.includes(SECRET), "the password is in the page's HTML");
-    const text = await frame.evaluate(() => document.body.innerText);
-    expect(!text.includes(SECRET), "the password is in the page's text");
-    // What Playwright's browser tools hand to agents as the page: it copies
-    // the values of fields, password fields included.
-    const aria = await frame.locator("body").ariaSnapshot();
-    expect(!aria.includes(SECRET), `the password is in the page's ARIA snapshot:\n${aria}`);
-    const cdp = await context.newCDPSession(page);
-    try {
-      const { nodes } = await cdp.send("Accessibility.getFullAXTree");
-      expect(!JSON.stringify(nodes).includes(SECRET), "the password is in the accessibility tree");
-    } finally {
-      await cdp.detach().catch(() => {});
-    }
-    return aria;
-  }
-
-  await step("the password is in no part of the page an agent reads", async () => {
-    const aria = await nothingToRead();
-    expect(aria.includes(USER) && aria.includes(STAND_IN), `the ARIA snapshot shows neither the user name nor the stand-in:\n${aria}`);
-  });
-
-  await step("the agent signs in: the site gets the password, and nothing is offered to save", async () => {
-    await page.locator("button").click();
-    await page.waitForFunction(() => document.title === "Signed in", null, { timeout: 10_000 });
-    expect(posted, "the site got nothing");
-    expect(posted.get("email") === USER, `the site got the user name ${posted.get("email")}`);
-    expect(posted.get("password") === SECRET, "the site did not get the password");
     await sleep(SETTLE_MS);
-    expect(
-      await page.evaluate(() => document.querySelector("zeropass-proposal") === null),
-      "the extension offers to save what it filled",
-    );
-    await nothingToRead();
+    expect((await values()).length === 0, "the page was filled in without an approval");
   });
 
-  await step("a used approval fills nothing more", async () => {
-    await page.goto(`${site}/login`);
-    expect(await empty(), "the page was filled again");
-  });
-
-  await step("a two-step sign-in gets the user name, then the password", async () => {
-    const twoStep = await approved("/two-step");
-    await page.goto(`${site}/two-step`);
-    await page.waitForFunction((user) => document.getElementById("email").value === user, USER, {
-      timeout: 15_000,
-    });
-    expect((await fieldValues()).password === "", "the hidden password field was filled");
-    const first = await status(twoStep);
-    expect(first.state === "approved", `after the user name, the approval is ${first.state}`);
-    await page.locator("#next").click();
-    await page.waitForFunction((standIn) => document.getElementById("password").value === standIn, STAND_IN, {
-      timeout: 15_000,
-    });
-    const second = await status(twoStep);
-    expect(second.state === "used", `after the password, the approval is ${second.state}`);
-    await nothingToRead();
-    // The page signs in from its own script.
-    await page.locator("#sign-in").click();
-    await page.waitForFunction(() => document.title === "submitted", null, { timeout: 5000 });
-    expect((await page.evaluate(() => window.sent)) === SECRET, "the page's script did not get the password");
-  });
-
-  await step("an approval the agent takes back fills nothing", async () => {
-    const taken = await approved("/login");
-    const cancelled = await broker.result(broker.tool("cancel_login", { request_id: taken }));
+  let signedIn;
+  await step("an approval starts nothing on another site; the agent can take it back", async () => {
+    const request = await approved(alice, `${site}/login`);
+    await page.goto(`${elsewhere}/login`);
+    await sleep(SETTLE_MS);
+    expect((await values()).length === 0, "another site was filled in");
+    const cancelled = await broker.tool("cancel_login", { request_id: request });
     expect(cancelled.state === "cancelled", `the request is ${cancelled.state}`);
     await page.goto(`${site}/login`);
-    expect(await empty(), "the page was filled after the agent cancelled");
+    await sleep(SETTLE_MS);
+    expect((await values()).length === 0, "the page was filled in after the agent cancelled");
+  });
+
+  await step("ZeroPass opens the saved page, follows its link to sign in, and signs in", async () => {
+    const before = posted.length;
+    const { request, state } = await signIn(alice, `${site}/login`);
+    expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
+    expect(
+      JSON.stringify(posted.slice(before)) ===
+        JSON.stringify([{ path: "/session", user: "alice@example.test", right: true }]),
+      `the site got ${JSON.stringify(posted.slice(before))}`,
+    );
+    expect((await page.title()) === "Welcome", `the tab shows ${await page.title()}`);
+    signedIn = request;
+    // Nothing offered to save what ZeroPass sent.
+    await sleep(2000);
+    expect(
+      await page.evaluate(() => document.querySelector("zeropass-proposal") === null),
+      "the extension offers to save what it filled in",
+    );
+    const aria = await page.locator("body").ariaSnapshot();
+    expect(!SECRETS.some((secret) => aria.includes(secret)), "the password is in the page's ARIA snapshot");
+  });
+
+  await step("a two-step sign-in over plain http: the user name, then the password on the next page", async () => {
+    const before = posted.length;
+    const { state } = await signIn(bob, `${plain}/two-step`);
+    expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
+    expect(!(await page.evaluate(() => isSecureContext)), "the page is a secure context");
+    const sent = posted.slice(before).map((post) => `${post.path} ${post.right}`);
+    expect(
+      JSON.stringify(sent) === JSON.stringify(["/two-step/password false", "/session true"]),
+      `the site got ${sent}`,
+    );
+  });
+
+  await step("a one-time code is filled in after the password (the user is asked again)", async () => {
+    const before = posted.length;
+    const { state } = await signIn(carol, `${site}/login`);
+    expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
+    const sent = posted.slice(before).map((post) => `${post.path} ${post.right}`);
+    expect(JSON.stringify(sent) === JSON.stringify(["/session true", "/otp true"]), `the site got ${sent}`);
+  });
+
+  await step("without a form or a link, the page the agent named, without its query", async () => {
+    const { state } = await signIn(erin, `${site}/members/sign-in?next=%2Faccount%2Fdelete`);
+    expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
+    expect(new URL(page.url()).pathname === "/" || (await page.title()) === "Welcome", `the tab is at ${page.url()}`);
+  });
+
+  await step("an approval opened at a page to delete the account signs in at the sign-in page", async () => {
+    const before = posted.length;
+    const { state } = await signIn(alice, `${site}/account/delete`);
+    expect(state.state === "signed_in", `the agent was told ${JSON.stringify(state)}`);
+    const sent = posted.slice(before);
+    expect(!sent.some((post) => post.path === "/delete"), "the password was sent to delete the account");
+    expect(sent.length === 1 && sent[0].path === "/session", `the site got ${JSON.stringify(sent)}`);
+  });
+
+  await step("a password the site refuses: failed, the fields emptied, not tried again", async () => {
+    const before = posted.length;
+    const { state } = await signIn(dave, `${site}/login`);
+    expect(state.state === "failed" && state.failure === "rejected", `the agent was told ${JSON.stringify(state)}`);
+    expect(posted.length === before + 1, `the site got ${posted.length - before} sign-ins`);
+    expect((await values()).length === 0, `the fields hold ${JSON.stringify(await values())}`);
+  });
+
+  await step("a form that cannot be sent: failed, the fields emptied", async () => {
+    const { state } = await signIn(frank, `${site}/nosubmit`);
+    expect(state.state === "failed" && state.failure === "not_sent", `the agent was told ${JSON.stringify(state)}`);
+    expect((await values()).length === 0, `the fields hold ${JSON.stringify(await values())}`);
+  });
+
+  await step("a form that stays after it was sent: failed, the fields emptied", async () => {
+    const { state } = await signIn(grace, `${site}/stays`);
+    expect(state.state === "failed" && state.failure === "rejected", `the agent was told ${JSON.stringify(state)}`);
+    expect((await values()).length === 0, `the fields hold ${JSON.stringify(await values())}`);
   });
 
   await step("nothing secret reached the agent", async () => {
-    expect(!broker.seen.includes(SECRET), "the password is in the broker's answers");
-    expect(!broker.log.includes(SECRET), "the password is in the broker's log");
+    for (const secret of SECRETS) {
+      expect(!broker.seen.includes(secret), "a password is in the broker's answers");
+      expect(!broker.log.includes(secret), "a password is in the broker's log");
+    }
     const log = cli(vault, ["agent", "log"]);
-    expect(!log.includes(SECRET), "the password is in the audit log");
-    expect(log.includes(`${request}  used`), `the audit log does not tell the use:\n${log}`);
+    expect(!SECRETS.some((secret) => log.includes(secret)), "a password is in the audit log");
+    expect(log.includes(`${signedIn}  signed_in`), `the audit log does not tell the sign-in:\n${log}`);
+    expect(log.includes("failed (rejected)") && log.includes("failed (not_sent)"), `the audit log:\n${log}`);
   });
 } catch (error) {
   failed(error);

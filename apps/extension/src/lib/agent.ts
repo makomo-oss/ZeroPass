@@ -1,239 +1,432 @@
-// Filling the login an AI agent's sign-in request was approved for
-// (docs/spec/extension.md §12, docs/spec/broker.md §7). The vault daemon
-// holds the approval; a frame only asks, when a login form shows, and fills
-// what it is given. The form is not submitted: the agent does that.
+// Signing in for an AI agent, in the page (docs/spec/extension.md §12,
+// docs/spec/broker.md §7): the top frame of the tab ZeroPass signs in in
+// tells the background what its page shows, once it settled, and does what
+// it is told: fill in and send, or empty the fields. The background decides
+// (./agent-run.ts); the vault daemon holds the approval and picks the pages.
 //
-// The password field gets a stand-in, and the password goes in only as the
-// form is sent: browser tools of AI agents copy the values of fields into
-// the page snapshots they hand the agent (Playwright's ARIA snapshot does),
-// and an agent reads the page before it submits.
+// What is filled in is sent at once by ZeroPass, not by the agent, and is
+// emptied again if signing in fails.
 
-import { findLoginFields, isPasswordField, isToggle, scopeOf, type LoginFields } from "./detect";
+import { findLoginFields, inputs, isOtpField, isPasswordField, isToggle, scopeOf } from "./detect";
 import { setValue } from "./fill";
-import type { AgentFillAnswer } from "./protocol";
 
-/** At most one question every this often. */
-export const AGENT_ASK_MS = 2000;
-/** How long the page is left to settle after it changes. */
-const SETTLE_MS = 300;
-/** How long a password waits for its form to be sent. */
-export const HOLD_MS = 2 * 60_000;
-/** What the password field shows until the form is sent. */
-export const STAND_IN = "•".repeat(12);
-/** What sends a form, of the elements clicked. */
-const BUTTONS = "button, input[type=submit], input[type=button], input[type=image], [role=button]";
+/** What the top frame's page shows (docs/spec/broker.md §7.3). */
+export type View = "signin" | "username" | "password" | "code" | "none";
+
+/** What the top frame tells the background, once its page settled. */
+export interface ViewReport {
+  /** This document, as its content script names it. */
+  page: string;
+  view: View;
+  /** The form ZeroPass sent is still there, 10 seconds on. */
+  stuck: boolean;
+  /** ZeroPass found no way to send the form it filled in (and emptied it). */
+  unsent: boolean;
+  /** A link to sign in that the page shows (§7.2, 2), or "". */
+  link: string;
+}
+
+/** What the background tells the top frame to do. */
+export type AgentOrder =
+  | { do: "fill"; username: string; password: string }
+  | { do: "code"; code: string }
+  | { do: "wait" }
+  | { do: "stop" };
+
+/** How long a page is left after it loads before it is looked at. */
+export const LOAD_MS = 1000;
+/** How long the page must not change before it is looked at. */
+export const QUIET_MS = 500;
+/** How long a page that keeps changing is waited for at most. */
+export const SETTLE_MAX_MS = 5000;
+/** How long a page must show nothing to sign in to before that counts. */
+export const NONE_MS = 3000;
+/** How long a sent form may stay before it counts as not accepted. */
+export const STUCK_MS = 10_000;
+/** How often the page is looked at while ZeroPass signs in. */
+export const TICK_MS = 250;
+/** At most one request to start every this often (watching a page). */
+export const START_GAP_MS = 2000;
 
 type Visible = (element: HTMLElement) => boolean;
 
-/** What the filler needs from its frame; replaced in tests. */
-export interface AgentFrame {
-  document: Document;
-  visible: Visible;
-  /** Asks the background (`agent_fill`). */
-  ask(password: boolean): Promise<AgentFillAnswer>;
-  now(): number;
-  later(run: () => void, ms: number): void;
+/** Words of what signs in (links and buttons). */
+const SIGN_IN = /sign[\s-]?in|sign[\s-]?on|log[\s-]?in|log[\s-]?on|ログイン|サインイン/i;
+/** Words of links that do something else. */
+const NOT_SIGN_IN = /sign[\s-]?up|register|create|log[\s-]?out|sign[\s-]?out|登録|新規|ログアウト|サインアウト/i;
+/** Words of buttons that go on to the next step. */
+const NEXT = /\bnext\b|\bcontinue\b|次へ|続行/i;
+/** The most characters of a link's or a button's words that are read. */
+const MAX_WORDS = 40;
+
+/** The words a link or button shows, its label and title included. */
+function wordsOf(element: Element): string {
+  const words = [element.textContent ?? "", element.getAttribute("aria-label") ?? "", element.getAttribute("title") ?? ""];
+  if (element instanceof HTMLInputElement) words.push(element.value);
+  return words.join(" ").replace(/\s+/g, " ").trim();
 }
 
-/** A login form, and what tells it apart from the frame's other forms. */
-interface Form {
-  fields: LoginFields;
-  key: object;
+/** The fields of what the page shows, and what that is. */
+export interface PageFields {
+  view: View;
+  username: HTMLInputElement | null;
+  password: HTMLInputElement | null;
+  code: HTMLInputElement | null;
 }
 
-/** A password that waits for its form to be sent. */
-interface Held {
-  field: HTMLInputElement;
-  password: string;
-  until: number;
+/** What the page shows (docs/spec/broker.md §7.3). */
+export function pageView(document: Document, visible: Visible): PageFields {
+  const forms = findLoginFields(document, visible);
+  const withPassword = forms.find((fields) => fields.password && !isOtpField(fields.password));
+  if (withPassword?.password) {
+    return {
+      view: withPassword.username ? "signin" : "password",
+      username: withPassword.username,
+      password: withPassword.password,
+      code: null,
+    };
+  }
+  const usernameOnly = forms.find((fields) => !fields.password && fields.username);
+  if (usernameOnly?.username) return { view: "username", username: usernameOnly.username, password: null, code: null };
+  const code = inputs(document).find(
+    (input) => isOtpField(input) && !input.disabled && !input.readOnly && visible(input),
+  );
+  if (code) return { view: "code", username: null, password: null, code };
+  return { view: "none", username: null, password: null, code: null };
 }
 
-/** The stand-in for a field: no longer than it takes. */
-function standInFor(field: HTMLInputElement): string {
-  const max = field.maxLength;
-  return max > 0 && max < STAND_IN.length ? STAND_IN.slice(0, max) : STAND_IN;
+/** The first link to sign in the page shows (docs/spec/broker.md §7.2, 2), or "". */
+export function signInLink(document: Document, visible: Visible): string {
+  for (const link of Array.from(document.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
+    const words = wordsOf(link);
+    if (words === "" || words.length > MAX_WORDS) continue;
+    if (!SIGN_IN.test(words) || NOT_SIGN_IN.test(words)) continue;
+    if (!visible(link)) continue;
+    if (!/^https?:$/.test(new URL(link.href, document.baseURI).protocol)) continue;
+    return link.href;
+  }
+  return "";
 }
 
-/** Whether `node` is inside `scope`, through shadow roots too. */
-function within(scope: Node, node: Node | null): boolean {
-  for (let at: Node | null = node; at; at = at.parentNode ?? (at instanceof ShadowRoot ? at.host : null)) {
-    if (at === scope) return true;
+/** Whether a button can be pressed by the user now. */
+function pressable(button: HTMLElement, visible: Visible): boolean {
+  return !(button as HTMLButtonElement).disabled && visible(button) && !isToggle(button);
+}
+
+/**
+ * What sends the form of `field` (docs/spec/broker.md §7.3): its submit
+ * button; else, around the field, a button that signs in or goes on.
+ */
+export function submitControl(field: HTMLInputElement, visible: Visible): HTMLElement | null {
+  const form = field.form;
+  if (form) {
+    const submit = Array.from(form.elements).find(
+      (element): element is HTMLElement =>
+        ((element instanceof HTMLButtonElement && element.type === "submit") ||
+          (element instanceof HTMLInputElement && (element.type === "submit" || element.type === "image"))) &&
+        pressable(element, visible),
+    );
+    if (submit) return submit;
+  }
+  const buttons = "button, input[type=button], input[type=submit], [role=button]";
+  for (let scope: Node | null = scopeOf(field); scope; scope = scope.parentNode) {
+    if (!(scope instanceof Element || scope instanceof Document || scope instanceof ShadowRoot)) continue;
+    const found = Array.from(scope.querySelectorAll<HTMLElement>(buttons)).find((button) => {
+      const words = wordsOf(button);
+      return words.length <= MAX_WORDS && (SIGN_IN.test(words) || NEXT.test(words)) && pressable(button, visible);
+    });
+    if (found) return found;
+    if (scope instanceof Document) break;
+  }
+  return null;
+}
+
+/** Sends the form of `field`: whether it could. */
+export function send(field: HTMLInputElement, visible: Visible): boolean {
+  const control = submitControl(field, visible);
+  if (control) {
+    control.click();
+    return true;
+  }
+  if (field.form) {
+    field.form.requestSubmit();
+    return true;
   }
   return false;
 }
 
-export class AgentFiller {
-  /** For each form, what was asked: with or without a password field, and whether it was filled. */
-  private readonly asked = new WeakMap<object, Map<boolean, boolean>>();
-  private lastAsked = Number.NEGATIVE_INFINITY;
-  private scheduled = false;
-  private busy = false;
-  /** The page changed while a question was out: look again after it. */
-  private changed = false;
-  /** A question that was not filled may be asked again: the approval came. */
+/** Empties a field as typing would, without moving the focus. */
+function empty(input: HTMLInputElement): void {
+  if (input.value === "") return;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  if (setter) setter.call(input, "");
+  else input.value = "";
+  input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/**
+ * Empties what ZeroPass filled in, and every password field and one-time
+ * code field of the page (docs/spec/broker.md §7.4).
+ */
+export function clearFields(document: Document, filled: readonly HTMLInputElement[]): void {
+  for (const field of filled) empty(field);
+  for (const input of inputs(document)) {
+    if (isPasswordField(input) || isOtpField(input)) empty(input);
+  }
+}
+
+/** What the page needs from its frame; replaced in tests. */
+export interface AgentPageFrame {
+  document: Document;
+  visible: Visible;
+  /** This document's name, for the background. */
+  page: string;
+  /** Whether the background signs in in this tab, for this document. */
+  running(): Promise<boolean>;
+  /** Asks the background to start (`agent_start`): whether it did. */
+  start(): Promise<boolean>;
+  /** Tells the background what the page shows (`agent_view`). */
+  report(report: ViewReport): Promise<AgentOrder>;
+  now(): number;
+  later(run: () => void, ms: number): void;
+}
+
+type Mode =
+  /** Not known yet whether ZeroPass signs in here. */
+  | "asking"
+  /** Watching for a sign-in form, to start at. */
+  | "watching"
+  /** ZeroPass signs in here: waiting for the page to settle. */
+  | "looking"
+  /** Told the background; waiting for its order. */
+  | "told"
+  /** Sent a form; waiting for the page to change. */
+  | "sent"
+  /** Nothing more to do in this document. */
+  | "done";
+
+export class AgentPage {
+  private mode: Mode = "asking";
+  private readonly loaded: number;
+  private lastChange: number;
+  private looking = 0;
+  private noneSince: number | null = null;
+  private ticking = false;
+  /** What ZeroPass filled in on this page. */
+  private readonly filled: HTMLInputElement[] = [];
+  /** The fields of the form sent, the view it was sent from, and when. */
+  private sent: { fields: HTMLInputElement[]; view: View; at: number } | null = null;
+  /** Watching: the forms asked about, and when last. */
+  private readonly asked = new WeakSet<object>();
+  private lastStart = Number.NEGATIVE_INFINITY;
+  private checkScheduled = false;
   private again = false;
-  private held: Held | null = null;
-  /** The fields that were given a stand-in. */
-  private readonly stoodIn = new WeakSet<HTMLInputElement>();
-  /** Set while filling: the focus moves, and nothing is to be offered then. */
-  filling = false;
+  /** The page is going to another: until then, it is not looked at. */
+  private leavingUntil = Number.NEGATIVE_INFINITY;
 
-  constructor(private readonly frame: AgentFrame) {}
-
-  /** The login form to fill: the first with a password field, else a user-name step. */
-  private form(): Form | null {
-    const forms = findLoginFields(this.frame.document, this.frame.visible);
-    const fields = forms.find((found) => found.password) ?? forms[0];
-    const field = fields?.password ?? fields?.username;
-    if (!fields || !field) return null;
-    return { fields, key: field.form ?? this.frame.document };
+  constructor(private readonly frame: AgentPageFrame) {
+    this.loaded = frame.now();
+    this.lastChange = this.loaded;
   }
 
-  /**
-   * The page loaded or changed: asks for the form that shows, once for each
-   * form and each presence of its password field. `again`: the approval is
-   * there (the page's logins said so), so a form asked before is asked anew.
-   */
-  check(again = false): void {
-    this.again ||= again;
-    if (this.busy) {
-      this.changed = true;
-      return;
-    }
-    if (this.scheduled) return;
-    this.scheduled = true;
-    const wait = Math.max(SETTLE_MS, this.lastAsked + AGENT_ASK_MS - this.frame.now());
-    this.frame.later(() => {
-      this.scheduled = false;
-      void this.askNow();
-    }, wait);
+  /** Whether ZeroPass signs in in this document: nothing is offered then, nor proposed. */
+  get signingIn(): boolean {
+    return this.mode === "looking" || this.mode === "told" || this.mode === "sent";
   }
 
-  private async askNow(): Promise<void> {
-    const form = this.form();
-    const again = this.again;
-    this.again = false;
-    if (!form) return;
-    const password = form.fields.password !== null;
-    const asked = this.asked.get(form.key) ?? new Map<boolean, boolean>();
-    const before = asked.get(password);
-    if (before === true || (before === false && !again)) return;
-    this.busy = true;
-    this.lastAsked = this.frame.now();
-    let answer: AgentFillAnswer;
+  /** Asks whether ZeroPass signs in here, and starts watching or signing in. */
+  async begin(): Promise<void> {
+    let running = false;
     try {
-      answer = await this.frame.ask(password);
+      running = await this.frame.running();
     } catch {
-      answer = { filled: false, username: "", password: "" };
-    } finally {
-      this.busy = false;
+      running = false;
     }
-    asked.set(password, answer.filled);
-    this.asked.set(form.key, asked);
-    if (answer.filled) this.fill(form, answer);
-    if (this.changed) {
-      this.changed = false;
+    if (this.mode !== "asking") return;
+    if (running) {
+      this.look();
+    } else {
+      this.mode = "watching";
       this.check();
     }
   }
 
+  /** The page changed; `fields`: in a way that may bring a sign-in form. */
+  changed(fields = true): void {
+    this.lastChange = this.frame.now();
+    if (this.mode === "watching" && fields) this.check();
+  }
+
   /**
-   * Fills what was given into the form, as it is now: its fields still
-   * there, seen and usable. The password field gets the stand-in; the
-   * password is held until the form is sent.
+   * The page is about to go to another (`beforeunload`): what it shows
+   * meanwhile is not what the form led to. Looked at again after a while if
+   * it stays after all.
    */
-  private fill(asked: Form, answer: AgentFillAnswer): void {
-    const now = this.form();
-    if (!now || now.key !== asked.key) return;
-    const { username, password } = now.fields;
-    this.filling = true;
+  leave(): void {
+    this.leavingUntil = this.frame.now() + STUCK_MS;
+  }
+
+  /** The vault daemon says ZeroPass may start here: the form that shows is asked about anew. */
+  approved(): void {
+    if (this.mode !== "watching") return;
+    this.again = true;
+    this.check();
+  }
+
+  /** The background ends signing in: empties the fields (docs/spec/broker.md §7.4). */
+  clear(): void {
+    clearFields(this.frame.document, this.filled);
+    this.filled.length = 0;
+    this.mode = "done";
+  }
+
+  // Watching.
+
+  private check(): void {
+    if (this.checkScheduled) return;
+    this.checkScheduled = true;
+    const now = this.frame.now();
+    const wait = Math.max(QUIET_MS, this.lastStart + START_GAP_MS - now, this.loaded + LOAD_MS - now);
+    this.frame.later(() => {
+      this.checkScheduled = false;
+      void this.startNow();
+    }, wait);
+  }
+
+  private async startNow(): Promise<void> {
+    if (this.mode !== "watching") return;
+    const shown = pageView(this.frame.document, this.frame.visible);
+    const key = shown.username ?? shown.password ?? shown.code;
+    const again = this.again;
+    this.again = false;
+    if (!key || (this.asked.has(key) && !again)) return;
+    this.asked.add(key);
+    this.lastStart = this.frame.now();
+    let started = false;
     try {
-      if (username && answer.username !== "") setValue(username, answer.username);
-      // A password only where one was asked for and still is.
-      if (password && isPasswordField(password) && answer.password !== "") {
-        const held: Held = { field: password, password: answer.password, until: this.frame.now() + HOLD_MS };
-        this.held = held;
-        this.stoodIn.add(password);
-        setValue(password, standInFor(password));
-        this.frame.later(() => this.forget(held), HOLD_MS);
+      started = await this.frame.start();
+    } catch {
+      started = false;
+    }
+    // ZeroPass opens its page in this tab: this one is done.
+    if (started) this.mode = "done";
+  }
+
+  // Signing in.
+
+  private look(): void {
+    this.mode = "looking";
+    this.looking = this.frame.now();
+    this.noneSince = null;
+    this.tick();
+  }
+
+  private tick(): void {
+    if (this.ticking) return;
+    this.ticking = true;
+    this.frame.later(() => {
+      this.ticking = false;
+      this.step();
+    }, TICK_MS);
+  }
+
+  private step(): void {
+    const now = this.frame.now();
+    if (this.mode === "looking") {
+      const settled =
+        (now - this.loaded >= LOAD_MS && now - this.lastChange >= QUIET_MS) || now - this.looking >= SETTLE_MAX_MS;
+      if (!settled || now < this.leavingUntil) return this.tick();
+      const { view } = pageView(this.frame.document, this.frame.visible);
+      if (view === "none") {
+        this.noneSince ??= now;
+        if (now - this.noneSince < NONE_MS) return this.tick();
+      } else {
+        this.noneSince = null;
       }
-    } finally {
-      this.filling = false;
-    }
-  }
-
-  private forget(held: Held | null = this.held): void {
-    if (held && this.held === held) {
-      held.password = "";
-      this.held = null;
-    }
-  }
-
-  /** Whether `field` shows the stand-in: what was sent is not the user's. */
-  standsIn(field: HTMLInputElement): boolean {
-    return this.stoodIn.has(field) && field.value === standInFor(field);
-  }
-
-  /** Watches `target` (the frame's window) for forms being sent, ahead of the page; until `signal`. */
-  listen(target: EventTarget, signal?: AbortSignal): void {
-    for (const type of ["click", "keydown", "submit"]) {
-      target.addEventListener(type, (event) => this.sending(event), { capture: true, signal });
-    }
-  }
-
-  /**
-   * Something happened that may send the form: if it sends the form of the
-   * held password, the password takes the stand-in's place, as if typed.
-   */
-  sending(event: Event): void {
-    const held = this.held;
-    if (!held) return;
-    if (this.frame.now() >= held.until) {
-      this.forget(held);
-      return;
-    }
-    // The page may have drawn the field anew.
-    const field = held.field.isConnected
-      ? held.field
-      : Array.from(this.frame.document.querySelectorAll<HTMLInputElement>("input[type=password]")).find(
-          (candidate) => candidate.value === standInFor(candidate),
-        );
-    // Not if the field now holds something else: the agent typed into it.
-    if (!field || !isPasswordField(field) || field.value !== standInFor(field)) return;
-    if (!this.sends(event, field)) return;
-    const password = held.password;
-    this.forget(held);
-    this.stoodIn.delete(field);
-    put(field, password);
-  }
-
-  /** Whether `event` sends the form of `field`. */
-  private sends(event: Event, field: HTMLInputElement): boolean {
-    const target = event.composedPath()[0] ?? event.target;
-    if (!(target instanceof Node)) return false;
-    const scope = scopeOf(field);
-    switch (event.type) {
-      case "submit":
-        return target instanceof HTMLFormElement && within(target, field);
-      case "keydown":
-        return (event as KeyboardEvent).key === "Enter" && target instanceof HTMLInputElement && within(scope, target);
-      case "click": {
-        const button = target instanceof Element ? target.closest(BUTTONS) : null;
-        if (!button || isToggle(button)) return false;
-        const owner = (button as HTMLButtonElement).form ?? null;
-        return within(scope, button) || (owner !== null && owner === field.form);
+      void this.tell(view, false, false);
+    } else if (this.mode === "sent" && this.sent) {
+      const { fields, view, at } = this.sent;
+      const shown = pageView(this.frame.document, this.frame.visible);
+      const gone = fields.some((field) => !field.isConnected || !this.frame.visible(field));
+      if (gone || shown.view !== view) {
+        this.sent = null;
+        this.lastChange = now;
+        return this.look();
       }
-      default:
-        return false;
+      if (now - at >= STUCK_MS && now >= this.leavingUntil) {
+        this.sent = null;
+        return void this.tell(shown.view, true, false);
+      }
+      this.tick();
     }
   }
-}
 
-/** Sets a value as typing would, without moving the focus. */
-function put(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  if (setter) setter.call(input, value);
-  else input.value = value;
-  input.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-  input.dispatchEvent(new Event("change", { bubbles: true }));
+  private async tell(view: View, stuck: boolean, unsent: boolean): Promise<void> {
+    this.mode = "told";
+    const link = view === "none" || view === "code" || view === "password" ? signInLink(this.frame.document, this.frame.visible) : "";
+    let order: AgentOrder;
+    try {
+      order = await this.frame.report({ page: this.frame.page, view, stuck, unsent, link });
+    } catch {
+      order = { do: "wait" };
+    }
+    // Emptied meanwhile: nothing more.
+    if (this.mode !== "told") return;
+    switch (order.do) {
+      case "fill":
+        return this.fill(order.username, order.password);
+      case "code":
+        return this.fillCode(order.code);
+      case "stop":
+        this.mode = "done";
+        return;
+      case "wait":
+        // ZeroPass opens another page in this tab.
+        return;
+    }
+  }
+
+  private fill(username: string, password: string): void {
+    const shown = pageView(this.frame.document, this.frame.visible);
+    const fields: HTMLInputElement[] = [];
+    if (shown.username && username !== "") {
+      setValue(shown.username, username);
+      fields.push(shown.username);
+    }
+    if (shown.password && isPasswordField(shown.password) && password !== "") {
+      setValue(shown.password, password);
+      fields.push(shown.password);
+    }
+    this.filled.push(...fields);
+    this.submit(fields, shown.view);
+  }
+
+  private fillCode(code: string): void {
+    const shown = pageView(this.frame.document, this.frame.visible);
+    const fields: HTMLInputElement[] = [];
+    if (shown.code && code !== "") {
+      setValue(shown.code, code);
+      fields.push(shown.code);
+    }
+    this.filled.push(...fields);
+    this.submit(fields, shown.view);
+  }
+
+  /** Sends the form just filled in, and watches what follows. */
+  private submit(fields: HTMLInputElement[], view: View): void {
+    const last = fields.at(-1);
+    if (!last) {
+      // The form went while the vault daemon answered: look again.
+      return this.look();
+    }
+    if (!send(last, this.frame.visible)) {
+      clearFields(this.frame.document, this.filled);
+      this.filled.length = 0;
+      return void this.tell(view, false, true);
+    }
+    this.mode = "sent";
+    this.sent = { fields, view, at: this.frame.now() };
+    this.tick();
+  }
 }

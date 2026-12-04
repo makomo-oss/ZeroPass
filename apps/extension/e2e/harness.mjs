@@ -126,8 +126,11 @@ export function setUp() {
   };
 }
 
-/** Chromium with the extension, without a window, its bridge on `vault`. */
-export async function launchBrowser(dir, vault) {
+/**
+ * Chromium with the extension, without a window, its bridge on `vault`;
+ * `extra`: more command-line arguments.
+ */
+export async function launchBrowser(dir, vault, extra = []) {
   const context = await chromium.launchPersistentContext(join(dir, "browser"), {
     channel: "chromium",
     // --offscreen: with a window, as a user's browser (some sites refuse
@@ -137,6 +140,7 @@ export async function launchBrowser(dir, vault) {
       `--disable-extensions-except=${extensionDir}`,
       `--load-extension=${extensionDir}`,
       ...(process.argv.includes("--offscreen") ? ["--window-position=-32000,-32000"] : []),
+      ...extra,
     ],
     env: { ...process.env, ZEROPASS_VAULT: vault },
     viewport: { width: 1280, height: 900 },

@@ -294,6 +294,9 @@ export const transfer = {
 export type AgentState =
   | "pending"
   | "approved"
+  | "signing_in"
+  | "signed_in"
+  | "failed"
   | "used"
   | "denied"
   | "expired"
@@ -355,8 +358,28 @@ export interface AgentRecord {
   decided_here: boolean;
   ended_ms: number;
   remaining_ms: number;
-  /** Whether it may still wait or be approved and unused. */
+  /** Why signing in failed, if it did (docs/spec/broker.md §7.4). */
+  failure: string;
+  /** Whether it may still wait, be approved, or be signing in. */
   revocable: boolean;
+}
+
+/** Why ZeroPass could not sign in, in a few words (docs/spec/broker.md §7.4). */
+export function failureWords(failure: string): string {
+  switch (failure) {
+    case "no_form":
+      return "no sign-in page found";
+    case "needs_user":
+      return "a step only you can take";
+    case "not_sent":
+      return "the form could not be sent";
+    case "left":
+      return "the tab was closed";
+    case "timeout":
+      return "it took too long";
+    default:
+      return "the site did not accept it";
+  }
 }
 
 /** How a record of the audit log stands, in a few words. */
@@ -367,13 +390,19 @@ export function agentOutcome(record: AgentRecord): string {
       if (record.decided_ms !== 0 && !record.here) return `Answered${by}; ${record.requested_on} follows when it syncs`;
       return record.remaining_ms > 0 ? "Waits for an answer" : "Not answered in time";
     case "approved":
-      return `Approved${by}, not used yet`;
+      return `Approved${by}, not started yet`;
+    case "signing_in":
+      return `Approved${by}; ZeroPass is signing in`;
+    case "signed_in":
+      return `Approved${by}; ZeroPass signed in`;
+    case "failed":
+      return `Approved${by}; ZeroPass could not sign in: ${failureWords(record.failure)}`;
     case "used":
-      return `Approved${by}, used`;
+      return `Approved${by}, filled in`;
     case "denied":
       return `Denied${by}`;
     case "expired":
-      return record.decided_ms !== 0 ? `Approved${by}, not used in time` : "Not answered in time";
+      return record.decided_ms !== 0 ? `Approved${by}, not started in time` : "Not answered in time";
     case "cancelled":
       return "Cancelled by the agent";
     case "revoked":

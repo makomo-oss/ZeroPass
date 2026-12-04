@@ -135,8 +135,8 @@ pub(crate) fn read_row(row: &Row<'_>) -> Result<Result<ItemRow, VaultError>, rus
 
 /// What opening a stored version gave.
 enum Opened {
-    /// Its content (`None` for a tombstone).
-    Content(Option<Content>),
+    /// Its content (`None` for a tombstone), boxed: a content is large.
+    Content(Option<Box<Content>>),
     /// No key held here opens its item key.
     NotHeld,
 }
@@ -381,7 +381,7 @@ impl Store {
         row: &ItemRow,
     ) -> Result<Option<Content>, VaultError> {
         match self.open_version_if_held(key, row)? {
-            Opened::Content(content) => Ok(content),
+            Opened::Content(content) => Ok(content.map(|content| *content)),
             // No key of that generation here at all: it has not arrived yet.
             Opened::NotHeld if key.keys_of(row.key_epoch).is_empty() => {
                 Err(VaultError::KeyGenerationUnavailable {
@@ -430,7 +430,7 @@ impl Store {
         // The item key opened: whatever fails from here is an error.
         let plaintext = dek.open_item(&ctx, &payload.ciphertext)?;
         Content::from_plaintext(&plaintext, row.domain)
-            .map(|content| Opened::Content(Some(content)))
+            .map(|content| Opened::Content(Some(Box::new(content))))
     }
 
     /// Stores a new item and returns its identifier.
@@ -539,7 +539,7 @@ impl Store {
             let row = row??;
             match self.open_version_if_held(key, &row)? {
                 Opened::Content(content) => {
-                    items.push((row.item_id, content.ok_or_else(|| corrupt(()))?));
+                    items.push((row.item_id, *content.ok_or_else(|| corrupt(()))?));
                 }
                 Opened::NotHeld => unreadable += 1,
             }

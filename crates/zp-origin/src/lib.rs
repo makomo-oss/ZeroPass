@@ -233,6 +233,53 @@ impl Origin {
     }
 }
 
+/// The address of a page that ZeroPass opens to sign in for an AI agent
+/// (`docs/spec/broker.md` §7.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageAddress {
+    /// Its origin.
+    pub origin: Origin,
+    /// Its path, from the `/` after the host and port on, as the URL spells
+    /// it (percent-encoded); `/` for none.
+    pub path: String,
+    /// The whole address, as it is to be opened.
+    pub url: String,
+}
+
+impl PageAddress {
+    /// Reads the address of a web page: `https` or `http`, a URL without a
+    /// scheme taken as `https`. A URL with a user name or password in it is
+    /// refused. The fragment is left out, and the query too unless
+    /// `keep_query`.
+    pub fn parse(text: &str, keep_query: bool) -> Result<Self, OriginError> {
+        let text = text.trim();
+        let with_scheme = if text.contains("://") {
+            text.to_owned()
+        } else {
+            format!("https://{text}")
+        };
+        let mut url = Url::parse(&with_scheme).map_err(|_| OriginError::Malformed)?;
+        let https = match url.scheme() {
+            "https" => true,
+            "http" => false,
+            _ => return Err(OriginError::Scheme),
+        };
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(OriginError::Malformed);
+        }
+        let origin = Origin::of(&url, https).ok_or(OriginError::Malformed)?;
+        url.set_fragment(None);
+        if !keep_query {
+            url.set_query(None);
+        }
+        Ok(Self {
+            origin,
+            path: url.path().to_owned(),
+            url: url.into(),
+        })
+    }
+}
+
 /// A bare domain name as a page names it (for example a relying party
 /// identifier), in the ASCII form a browser compares: lower case, Punycode
 /// for international names. `None` for anything else: a port, a path,
@@ -572,5 +619,32 @@ mod tests {
         );
         assert!(origin("javascript:alert(1)").is_err());
         assert!(origin("").is_err());
+    }
+
+    #[test]
+    fn a_page_address_loses_what_it_need_not_carry() {
+        let page = PageAddress::parse("https://GitHub.com/login?return_to=%2Fsettings#top", false)
+            .unwrap();
+        assert_eq!(page.origin.to_string(), "https://github.com");
+        assert_eq!(page.path, "/login");
+        assert_eq!(page.url, "https://github.com/login");
+        let kept = PageAddress::parse("https://github.com/login?next=/a#x", true).unwrap();
+        assert_eq!(kept.url, "https://github.com/login?next=/a");
+        let bare = PageAddress::parse("example.com", false).unwrap();
+        assert_eq!(
+            (bare.path.as_str(), bare.url.as_str()),
+            ("/", "https://example.com/")
+        );
+        let local = PageAddress::parse("http://localhost:8080/sign-in", false).unwrap();
+        assert_eq!(local.origin.to_string(), "http://localhost:8080");
+        assert_eq!(
+            PageAddress::parse("https://alice:secret@github.com/login", false),
+            Err(OriginError::Malformed)
+        );
+        assert_eq!(
+            PageAddress::parse("ftp://example.com/", false),
+            Err(OriginError::Scheme)
+        );
+        assert!(PageAddress::parse("javascript:alert(1)", false).is_err());
     }
 }

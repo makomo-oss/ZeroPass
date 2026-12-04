@@ -339,6 +339,18 @@ impl Service {
         crate::bridge::check(self.vault(&mut state)?, origin, top, item_id)
     }
 
+    /// The login whose one-time code may be filled now, signing in for an
+    /// AI agent (`docs/spec/broker.md` §7.5): the front verifies the user,
+    /// then takes the code.
+    pub(crate) fn agent_code_for(
+        &self,
+        request: &proto::BridgeAgentTotp,
+    ) -> Result<Vec<u8>, proto::Error> {
+        let mut state = self.state();
+        let (vault, agents) = self.vault_and_agents(&mut state)?;
+        agents.code_for(vault, request)
+    }
+
     /// Whether the sign-in request `id` waits for an answer that may be an
     /// approval (`docs/spec/broker.md` §6.2): only then is the user verified.
     pub(crate) fn agent_may_approve(&self, id: &[u8]) -> Result<bool, proto::Error> {
@@ -1066,13 +1078,25 @@ impl Service {
                 let (vault, agents) = self.vault_and_agents(state)?;
                 let mut reply = crate::bridge::find(vault, &request)?;
                 if let response::Body::BridgeLogins(logins) = &mut reply {
-                    logins.agent = agents.may_fill(vault, &request.origin, &request.top_origin);
+                    logins.agent = agents.may_start(vault, &request.origin, &request.top_origin);
                 }
                 Ok(reply)
             }
             Body::BridgeAgentFill(request) => {
                 let (vault, agents) = self.vault_and_agents(state)?;
                 agents.fill(vault, &request)
+            }
+            Body::BridgeAgentStart(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.start(vault, &request)
+            }
+            Body::BridgeAgentNext(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.next(vault, &request)
+            }
+            Body::BridgeAgentEnd(request) => {
+                let (vault, agents) = self.vault_and_agents(state)?;
+                agents.finish(vault, &request)
             }
             Body::BridgeFill(request) => crate::bridge::fill(self.vault(state)?, &request),
             Body::BridgeCompare(request) => crate::bridge::compare(self.vault(state)?, &request),
