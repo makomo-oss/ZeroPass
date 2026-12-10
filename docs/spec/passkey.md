@@ -1,6 +1,6 @@
 # ZeroPass パスキー仕様（passkey.md）
 
-- 版: 0.1（ドラフト）
+- 版: 1.0（2026-12-11、P8-01 で実装と突き合わせて確定した。以後の変更は版を上げ、末尾の改訂履歴に記録する）
 - 関連: [ADR-0010](../adr/0010-passkey-engine.md)、[ADR-0007](../adr/0007-domain-processes-and-key-agent.md)、[脅威モデル](../threat-model.md) §5.4（G7・G8）、[`crypto.md`](crypto.md) §6（鍵階層）
 - 実装: `crates/zp-passkey`（認証器・クライアントの一部）、`crates/zp-origin`（RP ID の検証）、`bins/zp-vaultd`（§9）
 - タスク: P5-02（本書の §1〜§3）、P5-03（§4〜§10）
@@ -163,3 +163,10 @@ Android の Credential Manager では、特権ブラウザ（Chrome など。`an
 - オリジンと RP ID の検査（§8）は変わらない。オリジンは、ブラウザが Credential Manager に示し、OS が特権ブラウザの許可リストで確かめたもの（`CallingAppInfo.getOrigin`）である。ハッシュの中身（チャレンジとオリジン）を ZeroPass は確かめられないので、その正しさは許可リストのブラウザに任せる。
 - **一覧だけ**（`PasskeyGet` の `list_only`）: 候補が 1 件でも署名せず `PasskeyChoices` を返す。利用者の確認は署名と同じく求め、選んだ候補の送り直しは §9.2 と同じく 120 秒間尋ねない。Credential Manager の選択画面に、アカウントを並べるため。
 - 選択の照合（§9.2）は `client_data_hash` も比べる。
+
+## 12. 改訂履歴
+
+| 版 | 日付 | タスク | 内容 |
+|---|---|---|---|
+| 0.1 | 2026-11-22 | P5-02・P5-03 | ドラフト。P6-05 で Android（§11）を加えた |
+| 1.0 | 2026-12-11 | P8-01 | 実装と突き合わせて確定 |

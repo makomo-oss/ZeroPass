@@ -46,3 +46,14 @@ ZeroPass は Windows / macOS / Linux / Android / iOS で同じ金庫・同期・
 - Rust・Kotlin・Swift・TypeScript の 4 言語を扱う必要がある。プラットフォーム固有コードは薄く保ち、ロジックはできる限り Rust 側に置く。
 - クレートのバージョンは導入時の最新安定版を採用し、`Cargo.lock` で固定する。
 - 1Password 製 `passkey` クレート群の採用可否は P5-01 で別途 ADR にする。
+
+## 追記（2026-12-11、P8-01: 後の決定との対応）
+
+決定を覆したものは、それぞれの ADR が正である。
+
+- 2 の `secrecy` は使っていない。秘密の型は `zp-crypto` の `SecretKey<Domain>` などで、`zeroize` とページロックを自前で持つ（P1-02）。
+- パスキー: `passkey` クレート群は採用せず自作した（[ADR-0010](0010-passkey-engine.md)）。CBOR も `ciborium` を使わず、書くだけの小さな実装にした（P5-02）。
+- 3: 同期チャネルの Noise のパターンは IK、プロトコルは入出力を持たない状態機械で、非同期ランタイムを使わない（[ADR-0005](0005-noise-patterns-and-sans-io.md)）。`tokio` は、Linux の BLE ペリフェラル（`bluer`）のために同期デーモンだけが使う（P6-10）。
+- 6: iOS（Swift / SwiftUI）と macOS は保留（PLAN の P6-06〜P6-09）。
+- 7: Firefox の拡張は Manifest V2（WXT の既定。`docs/spec/extension.md` §6）。
+- 8: MCP サーバーは `rmcp` を使わず自作した（[ADR-0013](0013-mcp-server-in-house.md)）。

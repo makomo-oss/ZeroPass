@@ -1,6 +1,6 @@
 # ZeroPass 暗号化エクスポートとインポート仕様（export.md）
 
-- 版: 0.1（ドラフト）
+- 版: 1.0（2026-12-11、P8-01 で実装と突き合わせて確定した。以後の変更は版を上げ、末尾の改訂履歴に記録する）
 - 関連: [`crypto.md`](crypto.md) §4（エンベロープ）・§5（鍵導出）、[`ipc.md`](ipc.md) §4.2・§13.1、[ADR-0007](../adr/0007-domain-processes-and-key-agent.md)
 - 実装: `crates/zp-crypto`（`ExportKey`）、`crates/zp-vault`（`export`）、`crates/zp-import`、`bins/zp-vaultd`、`bins/zp-cli`（`export` / `import`）、`apps/desktop`（設定の「Import」「Encrypted export」）
 - タスク: P4-07
@@ -71,3 +71,10 @@ message ExportedItem {
 
 - エクスポートのファイルとパスフレーズの両方を得た者は、すべてを読める。パスフレーズの強さは利用者に依存する（長さだけを求める）。Argon2id のコストで総当たりを遅らせる。
 - エクスポートには失効の考え方がない。一度書き出したファイルは、パスフレーズとともに、書き出した時点の内容を明かし続ける。
+
+## 6. 改訂履歴
+
+| 版 | 日付 | タスク | 内容 |
+|---|---|---|---|
+| 0.1 | 2026-11-16 | P4-07 | ドラフト |
+| 1.0 | 2026-12-11 | P8-01 | 実装と突き合わせて確定 |
