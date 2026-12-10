@@ -6,9 +6,21 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 
 | 文書 | 版 | 内容 |
 |---|---|---|
-| [threat-model.md](threat-model.md) | 1.1 | 脅威モデル: 守る資産、攻撃者、信頼境界、目標と対策、範囲外、未解決事項、残存リスク |
+| [threat-model.md](threat-model.md) | 1.2 | 脅威モデル: 守る資産、攻撃者、信頼境界、目標と対策、範囲外、未解決事項、残存リスク |
 | [adr/](adr/README.md) | — | 設計判断の記録（ADR-0001〜） |
 | [poc-report.md](poc-report.md) | 1.0 | Phase 1・2 の PoC の結果と G-01 の判断 |
+
+## 利用者向けの文書（`user/`、英語）
+
+| 文書 | 内容 |
+|---|---|
+| [user/README.md](user/README.md) | 利用者向けの文書の入口 |
+| [user/guide.md](user/guide.md) | ユーザーガイド: インストール、金庫、拡張、端末の追加、Android、AI のためのログイン、更新 |
+| [user/recovery.md](user/recovery.md) | バックアップと復旧の手順 |
+| [user/security.md](user/security.md) | セキュリティの説明（ホワイトペーパー）: 暗号、同期、プロセスの分離、守れないこと |
+| [../SECURITY.md](../SECURITY.md) | 脆弱性の報告の仕方 |
+
+利用者向けの文書は、本書の仕様を要約したもので、食い違えば仕様が正しい。仕様を変えたら、利用者向けの文書も合わせる。
 
 ## 仕様（`spec/`）
 
@@ -25,7 +37,7 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 | [passkey.md](spec/passkey.md) | 1.0 | パスキーの作成と署名、RP ID、Android | `crates/zp-passkey` |
 | [export.md](spec/export.md) | 1.0 | 暗号化エクスポートとインポート | `crates/zp-vault`、`crates/zp-import` |
 | [broker.md](spec/broker.md) | 1.0 | Agent Broker（MCP）、承認、ZeroPass によるログイン、監査ログ | `bins/zp-broker`、`bins/zp-vaultd` |
-| [android.md](spec/android.md) | 1.0 | Android アプリ（分離プロセス、Keystore、同期、自動入力、Credential Manager） | `apps/android`、`crates/zp-ffi` |
+| [android.md](spec/android.md) | 1.1 | Android アプリ（分離プロセス、Keystore、同期、自動入力、Credential Manager） | `apps/android`、`crates/zp-ffi` |
 
 版の付け方: G-01（2026-11-14）で凍結した仕様（crypto・sync・pairing・lan・ble）は、互換性のない変更を形式やプロトコルのバージョンを上げて行う。凍結の後の追加は、各仕様の末尾の改訂履歴にある。ほかの仕様は P8-01 で 1.0 とした。
 

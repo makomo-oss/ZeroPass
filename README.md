@@ -5,6 +5,8 @@ Zero-server, offline-first password &amp; passkey manager. Syncs instantly acros
 
 Under development; not ready for real secrets yet. The plan and progress are in [`.claude/PLAN.md`](.claude/PLAN.md), the design in [`docs/`](docs/).
 
+How to use ZeroPass, back it up and recover it, and how it protects your vault: [`docs/user/`](docs/user/README.md). To report a vulnerability: [`SECURITY.md`](SECURITY.md).
+
 ## Installing on Windows (development builds)
 
 ```powershell
