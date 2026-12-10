@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/makomo-oss/ZeroPass/blob/main/SECURITY.md
+    about: Privately, as SECURITY.md explains. Never in a public issue.

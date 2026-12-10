@@ -1,6 +1,6 @@
 # ZeroPass ブラウザ拡張と拡張ブリッジ仕様（extension.md）
 
-- 版: 1.1（2026-12-11、P8-03。1.0 は同日、P8-01 で実装と突き合わせて確定した。以後の変更は版を上げ、末尾の改訂履歴に記録する）
+- 版: 1.2（2026-12-11、P8-05 の準備。1.0 は同日、P8-01 で実装と突き合わせて確定した。以後の変更は版を上げ、末尾の改訂履歴に記録する）
 - 関連: [ADR-0004](../adr/0004-process-architecture.md)、[脅威モデル](../threat-model.md) §4（境界 B2・B3）、T6・T7、`docs/spec/ipc.md` §5、`docs/spec/broker.md`
 - 実装: `apps/extension`（拡張）、`bins/zp-nmh`（拡張ブリッジ）、`crates/zp-origin`（オリジンの照合）、`bins/zp-vaultd`（拡張ブリッジの要求）
 - タスク: P4-04（本書の §1〜§5）、P4-05（§6・§7）、P4-06（§8・§9）、P5-04（§11）、P7-04（§12）
@@ -28,6 +28,7 @@ Web ページ ⇄ content script ⇄ 拡張の background ⇄（Native Messaging
 
 - ストアで配布するときの ID（Chrome Web Store、Edge アドオン）は、ストアに出すとき（P8-05）に加える（[ADR-0015](../adr/0015-releases-and-updates.md) の 9）。
 - `key` は公開鍵なので秘密ではない。秘密鍵はリポジトリに置かない（展開した拡張には要らない）。
+- Firefox の `manifest.json` は、データを集めないこと（`browser_specific_settings.gecko.data_collection_permissions` の `required: ["none"]`）を宣言する。拡張が扱う値は、その端末の ZeroPass のプログラムにしか渡らない。Firefox のアドオンのサイト（AMO）は、2025-11-03 から新しい拡張にこの宣言を求める（表示するのは Firefox 140 以上）。
 
 ## 3. Native Messaging ホスト
 
@@ -245,3 +246,4 @@ AI エージェントのログインを利用者が承認したとき（`broker.
 | 0.1 | 2026-11-16 | P4-04〜P4-06 | ドラフト。P5-04 でパスキー（§11）、P7-04・P7-06 で AI のためのログイン（§12）を加えた |
 | 1.0 | 2026-12-11 | P8-01 | 実装と突き合わせて確定。§3.2: 脅威モデルの参照先（T5 は部分的に防御） |
 | 1.1 | 2026-12-11 | P8-03 | §2・§10: ストアの ID はストアに出すとき（P8-05）に加える（ADR-0015 の 9） |
+| 1.2 | 2026-12-11 | P8-05 の準備 | §2: Firefox の manifest で、データを集めないことを宣言する |

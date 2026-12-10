@@ -68,8 +68,17 @@ function Get-SyncDaemonRules {
 New-NetFirewallRule -DisplayName 'zp-syncd' -Direction Inbound -Action Allow -Profile Public `
     -Protocol TCP -Program $syncdPath | Out-Null
 
-# 1. Install.
+# 1. Install, from the package as Explorer extracts it from a downloaded zip:
+#    every file carries the mark of the web. (Not install.ps1, which this
+#    script runs itself: the user runs it with -ExecutionPolicy Bypass.)
+Get-ChildItem -LiteralPath $Package -Recurse -File | Where-Object Name -ne 'install.ps1' | ForEach-Object {
+    Set-Content -LiteralPath $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+}
 & (Join-Path $Package 'install.ps1')
+$marked = @(Get-ChildItem -LiteralPath $destination -Recurse -File | Where-Object {
+    Get-Item -LiteralPath $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue
+})
+Assert ($marked.Count -eq 0) 'the installed files do not carry the mark of the web'
 foreach ($name in 'zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe', 'zp-broker.exe', 'uninstall.ps1') {
     Assert (Test-Path (Join-Path $destination $name)) "$name is installed"
 }

@@ -25,7 +25,14 @@ export default defineConfig({
     ...(browser === "firefox"
       ? {
           browser_specific_settings: {
-            gecko: { id: "zeropass@makomo-oss.github.io", strict_min_version: "115.0" },
+            gecko: {
+              id: "zeropass@makomo-oss.github.io",
+              strict_min_version: "115.0",
+              // Nothing leaves the device but for the ZeroPass programs on it:
+              // no data is collected, which Firefox's add-on site requires a
+              // new extension to declare (Firefox 140 and later show it).
+              data_collection_permissions: { required: ["none"] },
+            },
           },
         }
       : { key: CHROME_KEY }),
