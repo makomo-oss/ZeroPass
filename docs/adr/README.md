@@ -18,6 +18,7 @@
 | [0012](0012-android-vault-process.md) | Android では金庫を分離プロセスのメモリ上で開き、ファイルと鍵ストアはアプリのプロセスが受け持つ | 採用 |
 | [0013](0013-mcp-server-in-house.md) | Agent Broker の MCP サーバーは自作し、`rmcp` を使わない | 採用 |
 | [0014](0014-agent-requests-in-the-vault.md) | AI のログイン要求と決定を金庫のアイテムとして記録し、同期でほかの端末の承認を運ぶ | 採用 |
+| [0015](0015-releases-and-updates.md) | 配布物は GitHub のリリースに置き、アプリは更新を確かめない。配布物は、再現できるビルドと来歴の証明で確かめられるようにする | 採用 |
 
 ## テンプレート
 

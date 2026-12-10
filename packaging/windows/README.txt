@@ -4,6 +4,14 @@ ZeroPass for Windows
 ZeroPass is a password and passkey manager without a server. Your vault stays
 on your devices and syncs between them over your local network or Bluetooth.
 
+Check the download first (https://cli.github.com gives the gh command):
+
+    gh attestation verify ZeroPass-<version>-windows-x64.zip --repo makomo-oss/ZeroPass
+
+    It shows the workflow run and the commit that built the package. In a
+    signed release, install.ps1 also checks that every program and script is
+    signed with the same certificate, and shows who signed them.
+
 Install (needs administrator rights once; Windows asks for them):
 
     In this folder:
@@ -50,6 +58,10 @@ Browser extension (fills your logins into web pages):
     one-time codes or passkeys yet. Set up Windows Hello (a PIN), then on a
     PC that has them choose Devices > "Add a device", and enter the code it
     shows on this PC under "Passkeys" (or "One-time codes") > "Get the keys".
+
+Update: run the new package's install.ps1 in the same way; your vault is
+kept. ZeroPass never checks for updates by itself: watch
+https://github.com/makomo-oss/ZeroPass/releases for new versions.
 
 Uninstall: "Installed apps" > ZeroPass > Uninstall, or:
 
