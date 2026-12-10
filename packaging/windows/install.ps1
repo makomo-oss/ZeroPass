@@ -172,7 +172,8 @@ if (Test-Path -LiteralPath $extensionSource) {
 # carry none: the user chose to install these (and had them checked with
 # -RequireSignature), and Windows would otherwise treat the installed
 # programs as fresh downloads each time one is opened from the Start menu.
-Get-ChildItem -LiteralPath $Destination -Recurse -File | Unblock-File
+# A file that keeps its mark is no reason to stop the installation.
+Get-ChildItem -LiteralPath $Destination -Recurse -File | Unblock-File -ErrorAction Continue
 
 # 4. The PATH of every user, so that `zp-cli` can be typed anywhere. Read and
 #    written as stored, with its %VARIABLES% unexpanded and its kind of value
