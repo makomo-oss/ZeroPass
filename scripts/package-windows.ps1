@@ -8,8 +8,16 @@ uninstaller, in a directory and a .zip (ADR-0008).
 Builds the shipped programs in release mode, with the features they ship with
 (never the test-only `probe` feature of zp-sandbox), and checks that.
 
+The build is reproducible (ADR-0015): built again from the same commit, with
+the same tools, the files come out the same byte for byte (before signing).
+The script sets the compiler's flags itself, in place of the caller's
+RUSTFLAGS. Beside the .zip it writes <package>.buildinfo.txt: the commit, the
+tools and the SHA-256 of every file before signing.
+scripts\compare-packages.ps1 compares two packages, leaving out signatures;
+scripts\check-reproducible.ps1 builds twice and compares.
+
 Signs the programs and the scripts with Authenticode when a certificate is
-given (code signing is decided in P8-03; this is the preparation):
+given (ADR-0015 says how releases are signed):
 
   -CertificateThumbprint, or ZEROPASS_SIGN_CERT_THUMBPRINT: the SHA-1
   thumbprint of a code-signing certificate in the current user's or the
@@ -53,6 +61,71 @@ function Invoke-Checked([string]$program, [string[]]$arguments) {
     }
 }
 
+# The first line a program prints about its version, or 'unknown'.
+function Get-Version([string]$program, [string[]]$arguments) {
+    try {
+        $line = @(& $program @arguments 2>$null)[0]
+        if ($line) { return "$line".Trim() }
+    } catch {
+    }
+    return 'unknown'
+}
+
+# The Microsoft C/C++ build tools and the Windows SDK that Rust links with (the
+# newest installed, as Rust and the cc crate pick them).
+function Get-MsvcVersions {
+    try {
+        return Find-MsvcVersions
+    } catch {
+        return "unknown ($($_.Exception.Message))"
+    }
+}
+
+function Find-MsvcVersions {
+    $tools = 'unknown'
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json | ConvertFrom-Json
+        if ($vs) {
+            $vs = @($vs)[0]
+            $default = Join-Path $vs.installationPath 'VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt'
+            if (Test-Path -LiteralPath $default) {
+                $tools = "$((Get-Content -LiteralPath $default -TotalCount 1).Trim()) ($($vs.displayName) $($vs.catalog.productDisplayVersion))"
+            }
+        }
+    }
+    $sdk = 'unknown'
+    $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\Lib'
+    if (Test-Path -LiteralPath $kits) {
+        $newest = Get-ChildItem -LiteralPath $kits -Directory |
+            Where-Object { $_.Name -as [version] -and (Test-Path -LiteralPath (Join-Path $_.FullName 'um\x64\kernel32.lib')) } |
+            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+        if ($newest) { $sdk = $newest.Name }
+    }
+    return "C/C++ build tools $tools, Windows SDK $sdk"
+}
+
+$metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
+$targetDir = $metadata.target_directory
+
+# Reproducible programs (ADR-0015). The linker writes no time stamp and no
+# random identifier (/Brepro): it derives them from the contents. The places
+# of the sources (the registry and git checkouts in the Cargo home, this
+# checkout, the target directory, where build scripts write code) are replaced
+# by fixed names in what the compiler records (the locations panics report).
+# These flags replace the caller's RUSTFLAGS, so that every build of a version
+# uses the same ones.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $HOME '.cargo' }
+$flags = @(
+    '-C', 'link-arg=/Brepro',
+    "--remap-path-prefix=$([System.IO.Path]::GetFullPath($cargoHome))=/cargo",
+    "--remap-path-prefix=$root=/zeropass",
+    "--remap-path-prefix=$targetDir=/target"
+)
+$env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+Remove-Item -LiteralPath Env:RUSTFLAGS -ErrorAction SilentlyContinue
+
 # 1. Build what ships. First the desktop application's user interface, which
 #    the application embeds when it is compiled: without it, the build would
 #    embed the placeholder page that says it was not built.
@@ -89,7 +162,6 @@ if ($features -match 'zp-sandbox feature "probe"') {
     throw 'a shipped program was built with the test-only "probe" feature of zp-sandbox'
 }
 
-$metadata = & cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
 $version = ($metadata.packages | Where-Object { $_.name -eq 'zp-cli' }).version
 $name = "ZeroPass-$version-windows-x64"
 $stage = Join-Path $OutDir $name
@@ -98,7 +170,7 @@ New-Item -ItemType Directory -Force -Path $stage | Out-Null
 
 # 2. Gather.
 foreach ($program in $Programs.Keys) {
-    Copy-Item -LiteralPath (Join-Path 'target\release' "$program.exe") -Destination $stage
+    Copy-Item -LiteralPath (Join-Path $targetDir "release\$program.exe") -Destination $stage
 }
 foreach ($file in 'install.ps1', 'uninstall.ps1', 'README.txt') {
     Copy-Item -LiteralPath (Join-Path 'packaging\windows' $file) -Destination $stage
@@ -109,6 +181,41 @@ New-Item -ItemType Directory -Force -Path $extensionStage | Out-Null
 Copy-Item -LiteralPath (Join-Path $extension '.output\chrome-mv3') -Destination (Join-Path $extensionStage 'chrome') -Recurse
 Copy-Item -LiteralPath (Join-Path $extension '.output\firefox-mv2') -Destination (Join-Path $extensionStage 'firefox') -Recurse
 Set-Content -LiteralPath (Join-Path $stage 'VERSION') -Value $version -Encoding ascii
+
+# What was built, from what and with what, and the files before signing: to
+# build the same package again and compare (ADR-0015).
+$source = 'unknown (not a git checkout)'
+try {
+    $commit = & git rev-parse HEAD 2>$null
+    if ($LASTEXITCODE -eq 0 -and $commit) {
+        $source = "commit $commit"
+        if (& git status --porcelain --untracked-files=no 2>$null) {
+            $source += ', with changes that are not committed'
+        }
+    }
+} catch {
+}
+$prefix = (Resolve-Path -LiteralPath $stage).Path.TrimEnd('\') + '\'
+$relatives = [string[]]@(Get-ChildItem -LiteralPath $stage -Recurse -File | ForEach-Object {
+        $_.FullName.Substring($prefix.Length).Replace('\', '/')
+    })
+[System.Array]::Sort($relatives, [System.StringComparer]::Ordinal)
+$hashes = foreach ($relative in $relatives) {
+    $hash = (Get-FileHash -LiteralPath (Join-Path $stage $relative.Replace('/', '\')) -Algorithm SHA256).Hash
+    "$($hash.ToLowerInvariant())  $relative"
+}
+$buildInfo = @(
+    "ZeroPass $version, windows-x64"
+    "source: $source"
+    "rustc: $(Get-Version 'rustc' @('-V'))"
+    "cargo: $(Get-Version 'cargo' @('-V'))"
+    "msvc: $(Get-MsvcVersions)"
+    "node: $(Get-Version 'node' @('-v')), npm $(Get-Version 'npm' @('-v'))"
+    'rust flags: -C link-arg=/Brepro, and the paths of the Cargo home, the checkout and the target directory replaced by /cargo, /zeropass and /target'
+    ''
+    'files before signing (SHA-256):'
+) + $hashes
+Set-Content -LiteralPath (Join-Path $OutDir "$name.buildinfo.txt") -Value $buildInfo -Encoding ascii
 
 # 3. Sign, if a certificate was given.
 if ($CertificateThumbprint) {
