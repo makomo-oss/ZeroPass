@@ -1,6 +1,6 @@
 # 配布と更新（Windows）
 
-- 版: 1.1（2026-12-11、P8-07）
+- 版: 1.2（2026-12-11、P8-08）
 - 関連: [ADR-0016](../adr/0016-setup-and-update-checks.md)、[ADR-0015](../adr/0015-releases-and-updates.md)、[ADR-0008](../adr/0008-windows-installation.md)、[脅威モデル](../threat-model.md) §5.11
 
 Windows 版をどう入れ、どう更新するか。セットアップの exe（`zp-setup`）、1 行のインストール、リリースに置く更新の情報（`update.json`）とその署名、更新を確かめるプログラム（`zp-update`）、デスクトップアプリでの知らせ方を定める。
@@ -161,6 +161,8 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 4. ファイルを開いたまま、セットアップを実行し（引数なし。標準入出力は渡さない。UAC と窓はセットアップが出す）、終わるのを待つ。セットアップが終われば（UAC を断った、など）、その終了コードで終わる。
 5. インストールが始まると、インストーラーが動いている ZeroPass のプログラムを終わらせるので、`zp-update` もそこで終わる。そのときには管理者の権限のセットアップが動いており、Windows は動いているプログラムのファイルを書き換えさせないので、ファイルを開いておく必要はもうない。
 
+言葉は、取ってくる前と実行する前に標準出力に書く。入れなかったときは、標準エラーに `zp-update: ZeroPass <版> was not installed: <理由>` と書く（デスクトップアプリは、`zp-update: ` を除いて見せる）。終了コードは、UAC を断ったとき 2、ほかの失敗は 1。1. で新しい版がなかったときは、確かめた結果を標準出力に書き、最新なら 0、ほかは 1 で終わる。取ってきたセットアップは、次の `install` が消す。
+
 ### 6.5 起動時の確認（`auto`）
 
 - 設定は `%LOCALAPPDATA%\ZeroPass\Update\settings.json`（`{"automatic": true, "last_check": <UNIX 秒>}`）。Windows の利用者ごとで、金庫には入れない。ファイルがなければ、自動の確認は有効とする。
@@ -183,19 +185,27 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 
 ### 6.7 プロセス
 
-金庫を開かず、金庫デーモンにもつながらない。同期デーモンと同じく、起動時にプロセスを固める（`zp_sandbox::harden_network_process`、`hardening.md`）。管理者の権限では動かさない（セットアップが自分で求める）。
+金庫を開かず、金庫デーモンにもつながらない。同期デーモンと同じく、起動時にプロセスを固める（`zp_sandbox::harden_network_process`、`hardening.md`）。動的なコードの禁止のもとでも WinHTTP は動く（HTTPS、別のホストへの転送、大きさの上限。`cargo test -p zp-update -- --ignored` が github.com に問い合わせて確かめる。CI では実行しない）。プロキシの自動構成（PAC）のもとでは試していない。管理者の権限では動かさない（セットアップが自分で求める）。
 
 ## 7. 署名の鍵と所有者の手順
 
-- 初めに 1 度: `minisign -G` で鍵を作る（パスワードで暗号化する）。秘密鍵は所有者の PC にだけ置く。公開鍵を `bins/zp-update/src/keys.rs` と README に書く。
-- リリースごと: ワークフローが下書きを作った後、`scripts/sign-update.ps1 -Tag v<版>` が、下書きの `update.json` を取ってきて中身を見せ、`SHA256SUMS` と突き合わせ、minisign で署名し（信頼できるコメントは `ZeroPass <版>`）、リポジトリの公開鍵で確かめてから、`update.json.minisig` を下書きに加える。所有者はそれから公開する（`docs/release.md`）。
+- 初めに 1 度: minisign（`winget install jedisct1.minisign`）の `minisign -G -p minisign.pub -s %USERPROFILE%\.minisign\minisign.key` で鍵を作る（パスワードで暗号化する）。秘密鍵は所有者の PC にだけ置き、パスワードとともにオフラインの控えを持つ。公開鍵（`minisign.pub` の 2 行目）を `bins/zp-update/src/keys.rs` の `PUBLIC_KEY` と README に書く。鍵がない間、`zp-update` は `no-key` を返し、何も知らせない。
+- リリースごと: ワークフローが下書きを作った後、所有者の PC で `scripts/sign-update.ps1 -Tag v<版>` が次を行う。所有者はそれから公開する（`docs/release.md` §4）。
+  1. 下書きの `update.json` と `SHA256SUMS` を取ってくる（`gh`）。
+  2. `update.json` を見せ、`SHA256SUMS` が挙げるファイルであること、この版のセットアップを、`SHA256SUMS` の SHA-256 と下書きのファイルの大きさで挙げていることを確かめる。
+  3. 尋ねてから、minisign で署名する（信頼できるコメントは `ZeroPass <版>`。パスワードは minisign が尋ねる）。
+  4. 署名を、タグのコミットの `keys.rs` の公開鍵で、現行の形式（`-H`）として確かめる。
+  5. `update.json.minisig` を下書きに加える（`-Replace` なら置き換える）。
+- 鍵を替えるとき: 新しい公開鍵を入れたリリースを、古い鍵で署名する（入っている版は古い鍵を持つ。ADR-0016）。そのリリースでは、`-SecretKey` に古い秘密鍵を、`-PublicKey` に古い公開鍵を渡す。鍵を失えば、入っている版は新しいリリースを知らせない。利用者は新しい版を自分で入れる。
 
 ## 8. デスクトップアプリ
 
-- 最初の画面を出した後、自分と同じディレクトリの `zp-update auto --json` を、窓を出さずに実行する。`available` なら、窓の上に「ZeroPass <版> is available」と「Update」「Not now」を出す。
-- 「Update」は `zp-update install` を実行する。UAC と窓はセットアップが出し、インストールは動いている ZeroPass のプログラム（このアプリも）を終わらせてから入れ、終われば ZeroPass を開くかを尋ねる。
-- 設定の画面: 「Check for updates when ZeroPass opens」（`zp-update settings`）、「Check now」（`zp-update check --json`）、入っている版。
-- `zp-update` がなければ（開発用のビルド）、何もしない。起動の時間を計るために起動したとき（`--startup-time`）も確かめない。
+アプリは `zp-update` を別のプロセスとして実行し（窓を出さない。標準出力と標準エラーを読む）、自分ではネットワークを使わない（`apps/desktop/src-tauri/src/updates.rs`）。
+
+- 最初の画面を出した後、自分と同じディレクトリの `zp-update auto --json` を実行する。`available` なら、窓の右下に重ねて「ZeroPass <版> is available.」、リリースの説明の URL（文字だけ。アプリはリンクを開かない）、「Update」「Not now」を出す。ほかの結果は出さない（失敗も。設定の画面で確かめられる）。「Not now」は、次にアプリを開くまで出さない。
+- 「Update」は `zp-update install` を実行する。UAC と窓はセットアップが出し、インストールは動いている ZeroPass のプログラム（このアプリも）を終わらせてから入れ、終われば ZeroPass を開くかを尋ねる。アプリは終わらされる前に片付けられないので、`install` を実行する前に、クリップボードに写したものを消す。入らなかったとき（UAC を断った、確かめられなかった、など）は、`zp-update` が書いたことをそのまま出す。
+- 設定の画面の「Updates」: 「Check for updates when ZeroPass opens」（`zp-update settings --automatic on|off --json`）、「Check now」（`zp-update check --json`。結果を文で出し、新しい版があれば「Update」）、確かめるとき GitHub に見えるもの（この PC のアドレスと入っている版）。入っている版は「About」にある。
+- `zp-update` がなければ（開発用のビルド）、何も確かめない（ページには `{"status":"not-checked"}`。設定の画面は「This build of ZeroPass does not check for updates.」）。起動の時間を計るために起動したとき（`--startup-time`）も確かめない。
 
 ## 9. 改訂履歴
 
@@ -203,3 +213,4 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 |---|---|---|---|
 | 1.0 | 2026-12-11 | P8-06 | 初版 |
 | 1.1 | 2026-12-11 | P8-07 | セットアップと 1 行のインストールを作って決めたこと: `--extract`、知らない引数、すでに管理者の権限で動いているとき、`-NonInteractive`、パスの確かめ方（末尾、装置の名前、順序）、ビルドでの確かめ方と署名したときの比べ方、インストーラーに渡すモジュールの場所（§3）。1 行のインストールは `--quiet` で実行し、`gh` はサインインしているときだけ使う（§4） |
+| 1.2 | 2026-12-11 | P8-08 | `zp-update` とデスクトップアプリを作って決めたこと: `install` はインストーラーに終わらされること、セットアップに標準入出力を渡さないこと、言葉と終了コード（§6.4）。WinHTTP と硬化の確かめ方（§6.7）。鍵の作り方、`sign-update.ps1` の確かめ方、鍵を替えるとき（§7）。知らせの出し方、`install` の前にクリップボードを消すこと、設定の画面、`not-checked`（§8） |

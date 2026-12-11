@@ -62,9 +62,13 @@ Browser extension (fills your logins into web pages):
     PC that has them choose Devices > "Add a device", and enter the code it
     shows on this PC under "Passkeys" (or "One-time codes") > "Get the keys".
 
-Update: run the new release's setup, or the new package's install.ps1 in the
-same way; your vault is kept. ZeroPass does not check for updates by itself
-yet: watch https://github.com/makomo-oss/ZeroPass/releases for new versions.
+Update: ZeroPass checks for a newer release when it opens (at most once in
+20 hours; Settings > Updates turns this off, or checks now) and offers it:
+Update downloads its setup, checks it against the release's signed update
+information and runs it. Or run the new release's setup, or the new
+package's install.ps1, in the same way. Your vault is kept. A build that
+holds no key to check updates with says so: then watch
+https://github.com/makomo-oss/ZeroPass/releases for new versions.
 
 Uninstall: "Installed apps" > ZeroPass > Uninstall, or:
 

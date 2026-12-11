@@ -30,7 +30,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps
 
 ## Releases and updates
 
-Releases go to this repository's [Releases](https://github.com/makomo-oss/ZeroPass/releases) page. ZeroPass runs no server and does not check for updates by itself yet: watch the releases to hear of new versions, and update by running the new release's setup, or the line above, again (your vault is kept).
+Releases go to this repository's [Releases](https://github.com/makomo-oss/ZeroPass/releases) page; ZeroPass runs no server. On Windows, ZeroPass checks for a newer release when it opens, at most once in 20 hours (**Settings > Updates** turns this off, or checks now). A separate program that never opens your vault, `zp-update`, reads the update information of the latest release, and ZeroPass offers the new version only if the project's owner signed that information with the key below. **Update** downloads the release's setup, checks it against the signed information and runs it; your vault is kept. You can also update by running the new release's setup, or the line above, again. How it works: [docs/spec/update.md](docs/spec/update.md).
+
+The key that signs the update information ([minisign](https://jedisct1.github.io/minisign/)) is not made yet. Until a release holds it, ZeroPass says that it cannot check for updates: watch the releases to hear of new versions.
 
 Every file of a release can be checked. `gh attestation verify <file> --repo makomo-oss/ZeroPass` shows the workflow run and the commit that built it. The build is reproducible: build the same commit with `scripts\package-windows.ps1` and compare the two packages with `scripts\compare-packages.ps1` (the release's `buildinfo.txt` names the tools it was built with). Why it works this way: [ADR-0015](docs/adr/0015-releases-and-updates.md).
 
