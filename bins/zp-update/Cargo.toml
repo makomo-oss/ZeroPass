@@ -1,0 +1,44 @@
+[package]
+name = "zp-update"
+description = "ZeroPass update checks for Windows: reads the signed update information of the latest release, and runs a newer setup when asked (ADR-0016)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# This crate does not inherit the workspace lints: it needs `unsafe_code = "deny"`
+# instead of "forbid" so that the single `http` module can opt in to the unsafe
+# code required to call WinHTTP. Keep the rest in sync with the workspace table.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+print_stdout = "warn"
+
+# No vault, no daemon: the update information, its signature (minisign:
+# Ed25519 over BLAKE2b-512) and the setup's SHA-256.
+[dependencies]
+base64ct = "1.8.3"
+blake2 = "0.11.0"
+clap = { version = "4.6.7", features = ["derive"] }
+ed25519-dalek = { version = "3.0.0", default-features = false }
+semver = "1.0.28"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+
+# The operating system's HTTP client (WinHTTP): no network library of our own.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinHttp",
+] }
+zp-sandbox = { version = "0.0.0", path = "../../crates/zp-sandbox" }

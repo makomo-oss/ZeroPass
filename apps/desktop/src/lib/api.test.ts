@@ -6,6 +6,7 @@ import {
   errorMessage,
   isCommandError,
   minutesLeft,
+  updateWords,
   type AgentRecord,
   type Status,
 } from "./api";
@@ -108,5 +109,29 @@ describe("the audit log of AI sign-ins", () => {
     expect(
       agentOutcome(record({ here: false, requested_on: "Phone", decided_ms: 2, decided_here: true, decided_by: "Desk" })),
     ).toBe("Answered here; Phone follows when it syncs");
+  });
+});
+
+describe("update checks", () => {
+  it("are told in a sentence", () => {
+    expect(
+      updateWords({
+        status: "available",
+        installed: "0.1.0",
+        version: "0.1.1",
+        notes: "https://github.com/makomo-oss/ZeroPass/releases/tag/v0.1.1",
+      }),
+    ).toBe("ZeroPass 0.1.1 is available (this is 0.1.0).");
+    expect(updateWords({ status: "up-to-date", installed: "0.1.1" })).toBe("ZeroPass 0.1.1 is up to date.");
+    expect(updateWords({ status: "unavailable", installed: "0.1.1", reason: "no-key" })).toMatch(/holds no key/);
+    expect(updateWords({ status: "unavailable", installed: "0.1.1", reason: "no-release" })).toMatch(
+      /^No release of ZeroPass/,
+    );
+    expect(updateWords({ status: "off" })).toMatch(/turned off/);
+    expect(updateWords({ status: "skipped" })).toMatch(/less than 20 hours ago/);
+    expect(updateWords({ status: "error", installed: "0.1.1", error: "offline" })).toBe(
+      "ZeroPass could not check for updates: offline",
+    );
+    expect(updateWords({ status: "not-checked" })).toBe("This build of ZeroPass does not check for updates.");
   });
 });

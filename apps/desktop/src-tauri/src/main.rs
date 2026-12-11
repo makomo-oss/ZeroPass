@@ -18,6 +18,7 @@ mod error;
 mod generator;
 mod items;
 mod transfer;
+mod updates;
 
 use std::path::PathBuf;
 use std::time::Instant;
@@ -193,6 +194,9 @@ fn main() {
             agents::agent_outcome,
             agents::agent_log,
             agents::agent_revoke,
+            updates::update_check,
+            updates::update_settings,
+            updates::update_install,
         ])
         .setup(|app| {
             let config = app

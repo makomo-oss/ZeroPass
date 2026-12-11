@@ -59,7 +59,7 @@ try {
     $same = $LASTEXITCODE -eq 0
     # The setup and the one-line installation script, byte for byte (the
     # builds are not signed).
-    foreach ($pattern in '*-setup.exe', 'install-zeropass.ps1') {
+    foreach ($pattern in '*-setup.exe', 'install-zeropass.ps1', 'update.json') {
         $files = @(foreach ($copy in $copies) {
                 $found = @(Get-ChildItem -LiteralPath (Join-Path $copy 'target\package') -File -Filter $pattern)
                 if ($found.Count -ne 1) { throw "expected one $pattern in $copy\target\package" }

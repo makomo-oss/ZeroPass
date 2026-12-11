@@ -34,13 +34,13 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 | [lan.md](spec/lan.md) | 1.0 | mDNS、匿名タグ、ローカルリンクへの限定 | `crates/zp-transport` |
 | [ble.md](spec/ble.md) | 1.1 | GATT、リンク、回転するタグ | `crates/zp-transport`、`apps/android` |
 | [ipc.md](spec/ipc.md) | 1.1 | ローカル IPC、接続元の検査、役割、サンドボックス、デーモンのプロセス、鍵エージェント | `crates/zp-ipc`、`crates/zp-sandbox`、`bins/zp-vaultd`、`bins/zp-keyagent` |
-| [hardening.md](spec/hardening.md) | 1.0 | プロセスの硬化、クリップボード | `crates/zp-sandbox`、`crates/zp-clipboard` |
+| [hardening.md](spec/hardening.md) | 1.1 | プロセスの硬化、クリップボード | `crates/zp-sandbox`、`crates/zp-clipboard` |
 | [extension.md](spec/extension.md) | 1.2 | ブラウザ拡張と拡張ブリッジ、オリジンの照合、保存の提案、TOTP、パスキー、AI のためのログイン | `apps/extension`、`bins/zp-nmh`、`crates/zp-origin` |
 | [passkey.md](spec/passkey.md) | 1.0 | パスキーの作成と署名、RP ID、Android | `crates/zp-passkey` |
 | [export.md](spec/export.md) | 1.0 | 暗号化エクスポートとインポート | `crates/zp-vault`、`crates/zp-import` |
 | [broker.md](spec/broker.md) | 1.0 | Agent Broker（MCP）、承認、ZeroPass によるログイン、監査ログ | `bins/zp-broker`、`bins/zp-vaultd` |
 | [android.md](spec/android.md) | 1.1 | Android アプリ（分離プロセス、Keystore、同期、自動入力、Credential Manager） | `apps/android`、`crates/zp-ffi` |
-| [update.md](spec/update.md) | 1.1 | 配布と更新（Windows）: セットアップの exe、1 行のインストール、更新の情報と署名、更新の確認 | `bins/zp-setup`、`bins/zp-update`、`packaging/windows` |
+| [update.md](spec/update.md) | 1.2 | 配布と更新（Windows）: セットアップの exe、1 行のインストール、更新の情報と署名、更新の確認 | `bins/zp-setup`、`bins/zp-update`、`packaging/windows` |
 
 版の付け方: G-01（2026-11-14）で凍結した仕様（crypto・sync・pairing・lan・ble）は、互換性のない変更を形式やプロトコルのバージョンを上げて行う。凍結の後の追加は、各仕様の末尾の改訂履歴にある。ほかの仕様は P8-01 で 1.0 とした。
 

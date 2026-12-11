@@ -33,6 +33,7 @@ PROGRAMS=(
   bins/zp-autostart:zp-autostart
   bins/zp-nmh:zp-nmh
   bins/zp-broker:zp-broker
+  bins/zp-update:zp-update
   apps/desktop/src-tauri:zeropass
   bins/zp-setup:zp-setup
 )

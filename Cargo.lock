@@ -6405,6 +6405,7 @@ dependencies = [
  "qrcode",
  "rfd",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "zeroize",
@@ -6733,6 +6734,22 @@ dependencies = [
  "zp-pairing",
  "zp-sync",
  "zp-vault",
+]
+
+[[package]]
+name = "zp-update"
+version = "0.0.0"
+dependencies = [
+ "base64ct",
+ "blake2",
+ "clap",
+ "ed25519-dalek",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "windows",
+ "zp-sandbox",
 ]
 
 [[package]]

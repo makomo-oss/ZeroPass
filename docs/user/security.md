@@ -11,7 +11,7 @@ This document describes the security design of ZeroPass's first beta (December 2
 - **Three keys, not one.** Logins and notes open with your master password. One-time codes and passkeys open only with the device's own hardware key (Windows Hello, or Android's Keystore with the screen lock), which asks you to confirm every time they open, every passkey you use, and every code the browser extension fills in. A stolen master password does not reveal your second factors or passkeys.
 - **The keys live in a sandbox without network access.** The program that holds them cannot connect anywhere, and the programs that talk to the network or the browser hold no keys.
 - **The browser extension and AI agents never hold your passwords.** The extension gets one login at a time, for the site you are on; an AI agent gets a signed-in tab, never a password.
-- **Builds are reproducible and their origin can be checked**, and ZeroPass never updates itself.
+- **Builds are reproducible and their origin can be checked.** ZeroPass offers an update only when the project's owner signed it, and installs one only when you choose to.
 
 ## Who it protects you from
 
@@ -23,7 +23,7 @@ ZeroPass is designed against ([threat model](../threat-model.md) §3):
 - other programs running under your Windows account, as far as an application can: they are kept out of ZeroPass's memory and requests, but not completely ([What ZeroPass does not protect against](#what-zeropass-does-not-protect-against));
 - a malicious website or app, and a compromised browser extension or AI agent, which can do only the narrow things its role allows;
 - someone who tampers with ZeroPass's dependencies or its releases: reproducible builds and provenance checks expose a changed build;
-- ZeroPass's makers themselves: they hold no data of yours, and have no update channel that could reach your vault.
+- ZeroPass's makers themselves: they hold no data of yours, and an update reaches your PC only if you choose to install it, built by a public workflow from public code.
 
 ## Cryptography
 
@@ -78,12 +78,13 @@ ZeroPass runs as several programs, so that no single one both holds keys and tal
 | `zp-vaultd`, the vault daemon | The vault keys, in separate processes: logins and notes; one-time codes; passkeys | Only ZeroPass's own programs, through local pipes. **No network**: it runs in an AppContainer with no capabilities, which cannot reach the network, nor your files except the vault's folder |
 | `zp-keyagent` | No vault key. It asks Windows Hello to sign, and hands the result to the vault daemon, sealed for it | Windows Hello |
 | `zp-syncd`, the sync daemon | No vault key: it carries encrypted operations | The local network, Bluetooth |
+| `zp-update` | No vault key, and no connection to the vault daemon: only the public key that update information must be signed with | github.com, when it checks for updates |
 | `zp-nmh`, the extension's bridge | Nothing | The browser extension |
 | `zp-broker` | Nothing | An AI agent (MCP, over standard input and output) |
 | `zeropass` and `zp-cli` | What the user is looking at | The user |
 
 - **Who may talk to the vault daemon**: before reading anything, the daemon checks the program on the other end. Only ZeroPass's own programs, installed in the same folder, are let in, each with a role that limits what it may ask: the bridge may ask for one login matching the page's origin, never for the list of your vault; no request returns a one-time code's secret. The clients check the daemon in the same way before sending a master password. This relies on the folder (`C:\Program Files\ZeroPass`) being writable only by administrators ([ADR-0008](../adr/0008-windows-installation.md)); ZeroPass does not additionally check signatures ([ADR-0015](../adr/0015-releases-and-updates.md) §7).
-- **Hardening** ([hardening.md](../spec/hardening.md)): the daemons write no crash dumps; their access rights deny your other programs reading their memory, injecting threads or attaching a debugger; they look for libraries only in System32, not beside the program or in the current folder; dynamic code and remote images are blocked. The vault's keys are wiped from memory when they lock.
+- **Hardening** ([hardening.md](../spec/hardening.md)): the daemons and `zp-update` write no crash dumps; their access rights deny your other programs reading their memory, injecting threads or attaching a debugger; they look for libraries only in System32, not beside the program or in the current folder; dynamic code and remote images are blocked. The vault's keys are wiped from memory when they lock.
 - **Locking**: the daemon locks by itself, 5 minutes after the last use of logins and notes, 1 minute for one-time codes and passkeys. Requests of AI agents do not count as use.
 - **Clipboard**: copied passwords and codes are kept out of the clipboard history and its cloud sync, and removed after 30 seconds unless something else was copied meanwhile.
 
@@ -113,12 +114,13 @@ What this cannot prevent: an agent that can run JavaScript in its browser's page
 
 ## Releases and updates
 
-ZeroPass never checks for updates and never fetches them: no part of it that holds keys has network access, and nobody who takes over the distribution can push something to every user at once ([ADR-0015](../adr/0015-releases-and-updates.md)).
+On Windows, ZeroPass checks for updates when it opens, at most once in 20 hours (**Settings > Updates** turns this off), and offers a newer release; it installs one only when you choose **Update** and give Windows administrator rights ([ADR-0016](../adr/0016-setup-and-update-checks.md)). No part of ZeroPass that holds keys has network access: the check is made by `zp-update`, which never opens your vault. ZeroPass offers a release only if its update information carries the signature of a key that the project's owner keeps on their own computer, never in GitHub: someone who takes over the GitHub account or the release workflow cannot offer an update without that key, and nobody can push an update to anyone who does not choose to install it ([ADR-0015](../adr/0015-releases-and-updates.md)).
 
 - Releases are on GitHub. Each is built by a GitHub workflow from a tagged commit, built a second time on another machine in another folder, and published only if both builds are the same, after the owner checks the draft.
 - **Reproducible builds**: anyone can build the same commit with the same tools (named in the release's `buildinfo.txt`) and compare the result with the release (`scripts/compare-packages.ps1`, which leaves signatures out).
-- **Provenance**: every file carries a GitHub artifact attestation (Sigstore), checked with `gh attestation verify`, which names the workflow run and the commit. `SHA256SUMS` lists every file.
+- **Provenance**: every file the workflow makes carries a GitHub artifact attestation (Sigstore), checked with `gh attestation verify`, which names the workflow run and the commit, and `SHA256SUMS` lists them. The owner adds one file: the signature of the update information, `update.json.minisig`.
 - **The setup** holds the same files as the zip (`--extract <folder>` writes them out to compare) and runs the same `install.ps1`, from a folder under Program Files that only administrators can change. The one-line installation checks the setup's SHA-256 against the release's own script and, where the GitHub CLI is signed in, its attestation.
+- **Update checks**: `zp-update` asks only github.com, over HTTPS (Windows's own HTTP client, with your proxy settings, without cookies or credentials), and tells it nothing but the version installed (and, as any connection does, your computer's address). It checks the signature of the update information (minisign: Ed25519), offers only a newer version, and runs a setup only after checking its size and SHA-256 against the signed information, while holding the file so that nothing else can change it. It runs hardened like the sync daemon.
 - **SBOM**: each release has CycloneDX bills of materials for every program and for the web parts.
 - **Code signing**: the beta is not code-signed yet. When it is, no long-lived signing key will be kept in GitHub.
 - **Dependencies**: CI checks every change, and every week the code as it is, against known vulnerabilities (`cargo-deny`, `cargo-audit`, `npm audit`), allowed licenses and sources, and that the programs that must stay offline depend on no networking library. The release workflow uses only GitHub's own actions, pinned to their commits, and no caches.

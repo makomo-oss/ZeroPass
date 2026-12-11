@@ -124,9 +124,13 @@ Do not let the agent run JavaScript in that browser's pages, read its network tr
 
 ## Update
 
-ZeroPass does not check for updates by itself yet, and never contacts a server. To hear of new versions, watch the [releases](https://github.com/makomo-oss/ZeroPass/releases) (on GitHub: **Watch > Custom > Releases**, or the feed `https://github.com/makomo-oss/ZeroPass/releases.atom`). Security fixes are announced there and in the repository's security advisories.
+On Windows, ZeroPass checks for updates when it opens, at most once in 20 hours. When a newer release is out, a box in the window's corner says so. **Update** downloads that release's setup, checks that it is the file named by the release's update information, which the project's owner signs, and runs it. Windows asks for administrator rights; ZeroPass closes while the new version is installed (your vault is kept, and locks), and the setup offers to open the new version. **Not now** hides the box until ZeroPass opens again.
 
-To update, install the new release in any of the ways above: run its setup, run the one line again, or run the new zip's `install.ps1`. Your vault is kept; a running ZeroPass is ended first and locks.
+In **Settings > Updates** you can turn the check off, or check now. To check, ZeroPass asks GitHub for the update information of its latest release: GitHub sees your computer's address and the version installed, nothing about your vault. ZeroPass offers only a newer release, and only one whose update information the owner signed. A check that fails (offline, say) shows nothing; **Check now** says why. In a terminal: `zp-update check`, `zp-update install`, `zp-update settings --automatic off`.
+
+If **Check now** says that this build holds no key to check updates with, it cannot tell you of new versions: watch the [releases](https://github.com/makomo-oss/ZeroPass/releases) (on GitHub: **Watch > Custom > Releases**, or the feed `https://github.com/makomo-oss/ZeroPass/releases.atom`). Security fixes are announced there and in the repository's security advisories.
+
+You can always update by installing the new release in any of the ways above: run its setup, run the one line again, or run the new zip's `install.ps1`. Your vault is kept; a running ZeroPass is ended first and locks.
 
 ## Uninstall
 

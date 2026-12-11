@@ -51,6 +51,7 @@ $Programs = [ordered]@{
     'zp-autostart' = 'zp-autostart'
     'zp-nmh'       = 'zp-nmh'
     'zp-broker'    = 'zp-broker'
+    'zp-update'    = 'zp-update'
     'zeropass'     = 'zeropass-desktop'
 }
 
@@ -298,7 +299,26 @@ $template = [System.IO.File]::ReadAllText((Join-Path $root 'packaging\windows\in
 $oneLine = $template.Replace('{version}', $version).Replace('{setup}', $setupName).Replace('{sha256}', $setupHash)
 [System.IO.File]::WriteAllText((Join-Path $out 'install-zeropass.ps1'), $oneLine, (New-Object System.Text.UTF8Encoding $false))
 
+# 7. The update information (docs/spec/update.md, section 5): what zp-update
+#    reads, once the owner has signed it (section 7). Written line by line, to
+#    be the same bytes in every PowerShell.
+$updateInfo = @(
+    '{'
+    '  "format": 1,'
+    ('  "version": "{0}",' -f $version)
+    '  "windows-x64": {'
+    ('    "file": "{0}",' -f $setupName)
+    ('    "size": {0},' -f (Get-Item -LiteralPath $setup).Length)
+    ('    "sha256": "{0}"' -f $setupHash)
+    '  }'
+    '}'
+    ''
+) -join "`n"
+$update = Join-Path $out 'update.json'
+[System.IO.File]::WriteAllText($update, $updateInfo, (New-Object System.Text.UTF8Encoding $false))
+
 Write-Host "package: $zip"
 Write-Host "sha256:  $hash"
 Write-Host "setup:   $setup"
 Write-Host "sha256:  $setupHash"
+Write-Host "update:  $update"

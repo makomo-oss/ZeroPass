@@ -417,3 +417,64 @@ export function minutesLeft(ms: number): string {
   const seconds = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
+
+/** What a check for updates found (docs/spec/update.md §6.6, §8). */
+export type UpdateStatus =
+  | { status: "available"; installed: string; version: string; notes: string }
+  | { status: "up-to-date"; installed: string }
+  | { status: "unavailable"; installed: string; reason: string }
+  | { status: "off" }
+  | { status: "skipped" }
+  | { status: "error"; installed: string; error: string }
+  | { status: "not-checked" };
+
+/** Whether ZeroPass checks for updates when it opens. */
+export interface UpdateSettings {
+  automatic: boolean;
+  /** When it last checked, in seconds since 1970; null if never. */
+  last_check: number | null;
+  installed: string;
+}
+
+/**
+ * Update checks, through zp-update, installed beside the application: the
+ * application itself has no network connection.
+ */
+export const updates = {
+  /** Checks as ZeroPass does when it opens (`automatic`), or now. */
+  check: (automatic: boolean) => invoke<UpdateStatus>("update_check", { automatic }),
+  /**
+   * The settings, after turning the checks when ZeroPass opens on or off if
+   * `automatic` is given; null without zp-update (a development build).
+   */
+  settings: (automatic?: boolean) =>
+    invoke<UpdateSettings | null>("update_settings", { automatic: automatic ?? null }),
+  /**
+   * Downloads, checks and runs the setup of the newer version. Its installer
+   * ends ZeroPass, and the setup offers to open the new version; so this
+   * returns only when ZeroPass was not updated, with what zp-update said.
+   */
+  install: () => invoke<string>("update_install"),
+};
+
+/** What a check for updates found, in a sentence. */
+export function updateWords(found: UpdateStatus): string {
+  switch (found.status) {
+    case "available":
+      return `ZeroPass ${found.version} is available (this is ${found.installed}).`;
+    case "up-to-date":
+      return `ZeroPass ${found.installed} is up to date.`;
+    case "unavailable":
+      return found.reason === "no-release"
+        ? "No release of ZeroPass with update information has been published yet."
+        : "This build of ZeroPass cannot check for updates: it holds no key to check them with.";
+    case "off":
+      return "Checking for updates when ZeroPass opens is turned off.";
+    case "skipped":
+      return "ZeroPass checked for updates less than 20 hours ago.";
+    case "error":
+      return `ZeroPass could not check for updates: ${found.error}`;
+    case "not-checked":
+      return "This build of ZeroPass does not check for updates.";
+  }
+}
