@@ -1,0 +1,19 @@
+name: Feedback or idea
+description: Say what works for you, what does not, or what ZeroPass should do.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying ZeroPass. **Never paste a password, a recovery key or a vault file here.**
+  - type: textarea
+    id: feedback
+    attributes:
+      label: Your feedback
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What you were trying to do
+      description: The task behind it, if it helps to understand the feedback.

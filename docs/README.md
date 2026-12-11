@@ -8,6 +8,7 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 |---|---|---|
 | [threat-model.md](threat-model.md) | 1.2 | 脅威モデル: 守る資産、攻撃者、信頼境界、目標と対策、範囲外、未解決事項、残存リスク |
 | [adr/](adr/README.md) | — | 設計判断の記録（ADR-0001〜） |
+| [release.md](release.md) | — | リリースの手順（保守者向け）: 最初の準備、版、タグ、下書きの確かめ方、ストア、セキュリティの修正 |
 | [poc-report.md](poc-report.md) | 1.0 | Phase 1・2 の PoC の結果と G-01 の判断 |
 
 ## 利用者向けの文書（`user/`、英語）
@@ -33,7 +34,7 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 | [ble.md](spec/ble.md) | 1.1 | GATT、リンク、回転するタグ | `crates/zp-transport`、`apps/android` |
 | [ipc.md](spec/ipc.md) | 1.1 | ローカル IPC、接続元の検査、役割、サンドボックス、デーモンのプロセス、鍵エージェント | `crates/zp-ipc`、`crates/zp-sandbox`、`bins/zp-vaultd`、`bins/zp-keyagent` |
 | [hardening.md](spec/hardening.md) | 1.0 | プロセスの硬化、クリップボード | `crates/zp-sandbox`、`crates/zp-clipboard` |
-| [extension.md](spec/extension.md) | 1.1 | ブラウザ拡張と拡張ブリッジ、オリジンの照合、保存の提案、TOTP、パスキー、AI のためのログイン | `apps/extension`、`bins/zp-nmh`、`crates/zp-origin` |
+| [extension.md](spec/extension.md) | 1.2 | ブラウザ拡張と拡張ブリッジ、オリジンの照合、保存の提案、TOTP、パスキー、AI のためのログイン | `apps/extension`、`bins/zp-nmh`、`crates/zp-origin` |
 | [passkey.md](spec/passkey.md) | 1.0 | パスキーの作成と署名、RP ID、Android | `crates/zp-passkey` |
 | [export.md](spec/export.md) | 1.0 | 暗号化エクスポートとインポート | `crates/zp-vault`、`crates/zp-import` |
 | [broker.md](spec/broker.md) | 1.0 | Agent Broker（MCP）、承認、ZeroPass によるログイン、監査ログ | `bins/zp-broker`、`bins/zp-vaultd` |

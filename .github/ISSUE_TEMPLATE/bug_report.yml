@@ -1,0 +1,47 @@
+name: Bug report
+description: Something in ZeroPass does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying ZeroPass. **Never paste a password, a recovery key, a one-time code's setup key, a vault file or an export here**, and report security problems privately, as [SECURITY.md](https://github.com/makomo-oss/ZeroPass/blob/main/SECURITY.md) explains.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Settings > About > Version in the desktop application, or `zp-cli --version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where
+      options:
+        - Desktop application (Windows)
+        - Command line (zp-cli)
+        - Browser extension
+        - Android app
+        - Sync or pairing between devices
+        - AI sign-in (zp-broker)
+        - Installing, updating or uninstalling
+        - Documentation
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The steps, as far as you know them. A test vault is best to show a problem.
+  - type: textarea
+    id: setup
+    attributes:
+      label: Your setup
+      description: As far as it matters, the Windows version, the browser and its version, the phone and its Android version, and how the devices are connected.
