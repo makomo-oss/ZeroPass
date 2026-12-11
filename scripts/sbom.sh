@@ -23,7 +23,8 @@ out="$(cd "$out" && pwd)"
 cd "$root"
 
 # The programs that ship (scripts/package-windows.ps1), by the directory of
-# their Cargo package and the name of the executable.
+# their Cargo package and the name of the executable. The setup ships beside
+# the package, which it carries.
 PROGRAMS=(
   bins/zp-cli:zp-cli
   bins/zp-vaultd:zp-vaultd
@@ -33,6 +34,7 @@ PROGRAMS=(
   bins/zp-nmh:zp-nmh
   bins/zp-broker:zp-broker
   apps/desktop/src-tauri:zeropass
+  bins/zp-setup:zp-setup
 )
 
 # cargo-cyclonedx writes one file per executable of the workspace, beside its

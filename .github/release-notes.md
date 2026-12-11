@@ -9,13 +9,19 @@ The release workflow starts the notes of a draft release from this file, with
 
 ## Install or update (Windows)
 
-Download `ZeroPass-{version}-windows-x64.zip`, check it (below), extract it and run `install.ps1` as `README.txt` in the package says. To update, run the new package's `install.ps1`: your vault stays as it is. ZeroPass never checks for updates by itself; watch this repository's releases to hear of new ones.
+Download `ZeroPass-{version}-windows-x64-setup.exe` and run it, or in PowerShell:
+
+```powershell
+irm https://github.com/makomo-oss/ZeroPass/releases/latest/download/install-zeropass.ps1 | iex
+```
+
+Windows asks once for administrator rights. The zip, `ZeroPass-{version}-windows-x64.zip`, holds the same files: extract it and run `install.ps1` as `README.txt` in it says. To update, install the new release in the same way: your vault stays as it is.
 
 ## Check what you downloaded
 
-- **Where it was built**: `gh attestation verify ZeroPass-{version}-windows-x64.zip --repo makomo-oss/ZeroPass` shows the workflow run and the commit that built the file. The same works for every file of the release.
+- **Where it was built**: `gh attestation verify ZeroPass-{version}-windows-x64-setup.exe --repo makomo-oss/ZeroPass` shows the workflow run and the commit that built the file. The same works for every file of the release.
 - **Checksums**: `SHA256SUMS` lists the SHA-256 of every file.
-- **Code signature**: this release is **not code-signed** yet: your browser or Windows may warn about it, and `install.ps1` says the files are unsigned.
-- **Build it yourself**: the build is reproducible. `ZeroPass-{version}-windows-x64.buildinfo.txt` names the commit and the tools, and lists the SHA-256 of every file before signing. Build the same commit with `scripts\package-windows.ps1` and compare with `scripts\compare-packages.ps1`.
+- **Code signature**: this release is **not code-signed** yet: your browser or Windows may warn about it (SmartScreen: **More info**, then **Run anyway**), and `install.ps1` says the files are unsigned.
+- **Build it yourself**: the build is reproducible. `ZeroPass-{version}-windows-x64.buildinfo.txt` names the commit and the tools, and lists the SHA-256 of every file before signing. Build the same commit with `scripts\package-windows.ps1` and compare with `scripts\compare-packages.ps1`. The setup holds the zip's files: `ZeroPass-{version}-windows-x64-setup.exe --extract <folder>` writes them out, to compare in the same way.
 
 Software bills of materials (CycloneDX): `ZeroPass-{version}-sbom.zip`.

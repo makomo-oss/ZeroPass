@@ -136,6 +136,12 @@ if ($kept.Count -ne $entries.Count) {
 # 4. The files. Leave the directory first: it cannot be removed while in use.
 Set-Location -LiteralPath $env:SystemRoot
 Remove-Item -LiteralPath $Destination -Recurse -Force
+# What a setup that failed left behind: its log (docs/spec/update.md,
+# section 3.2).
+$setupWork = Join-Path $env:ProgramFiles 'ZeroPass Setup'
+if (Test-Path -LiteralPath $setupWork) {
+    Remove-Item -LiteralPath $setupWork -Recurse -Force
+}
 
 Write-Host "ZeroPass was removed from $Destination."
 Write-Host 'Your vault was kept: %LOCALAPPDATA%\ZeroPass\Vault (for each user who had one).'

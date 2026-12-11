@@ -18,7 +18,7 @@ ADR-0015 の決定を、所有者が行う操作の順に並べたもの。リ�
 
 ## 2. 版を上げる
 
-版は SemVer。ベータは `-beta.N` のような後ろ付けにする（ワークフローは `-` を含む版を pre-release として作る）。
+版は SemVer。ベータは `-beta.N` のような後ろ付けにする。ベータも pre-release にはしない: 1 行のインストールと更新の確認は「最新のリリース」を読むが、GitHub は pre-release を最新にしない（ADR-0016 の 5）。
 
 1. 次のファイルの版を同じにする。
    - `Cargo.toml` の `[workspace.package]` の `version`（すべてのプログラムの版）
@@ -39,8 +39,8 @@ git push origin v0.1.0-beta.1
 
 タグが `v` ＋ `Cargo.toml` の版でなければ、ワークフローは最初に止まる。ワークフローは次を行う（ADR-0015 の 2〜5）。
 
-1. パッケージを作る（`scripts/package-windows.ps1`）。
-2. 別のランナーの別のディレクトリでもう一度作り、署名を除いて同じことを確かめる。違えば、リリースを作らない。
+1. パッケージ（zip）、セットアップ（`ZeroPass-<版>-windows-x64-setup.exe`）、1 行のインストールのスクリプト（`install-zeropass.ps1`）を作る（`scripts/package-windows.ps1`、`docs/spec/update.md` §3・§4）。
+2. 別のランナーの別のディレクトリでもう一度作り、パッケージは署名を除いて、セットアップと 1 行のスクリプトはバイトごとに同じことを確かめる。違えば、リリースを作らない。
 3. SBOM を作る（`scripts/sbom.sh`）。
 4. すべてのファイルの `SHA256SUMS` と来歴の証明（artifact attestation）を作り、下書きのリリースを作る。
 
@@ -52,12 +52,14 @@ git push origin v0.1.0-beta.1
    ```powershell
    gh release download v0.1.0-beta.1 --repo makomo-oss/ZeroPass --dir <空のディレクトリ>
    gh attestation verify <空のディレクトリ>\ZeroPass-0.1.0-beta.1-windows-x64.zip --repo makomo-oss/ZeroPass
+   gh attestation verify <空のディレクトリ>\ZeroPass-0.1.0-beta.1-windows-x64-setup.exe --repo makomo-oss/ZeroPass
    ```
 
 3. （任意）タグのコミットを手元でビルドし、`scripts/compare-packages.ps1 -Reference <zip> -Candidate <手元のパッケージ>` で比べる。同じにならないときは、`buildinfo.txt` の道具の版を比べる。
-4. まっさらな PC（仮想マシン）に入れて、金庫を作り、拡張で入力するところまで使う。
+4. まっさらな PC（仮想マシン）に下書きのセットアップで入れて（UAC の確認、終わった後に開くかの問い）、金庫を作り、拡張で入力するところまで使う。
 5. 下書きの「What changed」を書く。セキュリティの修正なら、影響する版を書く。
 6. 公開する。
+7. 公開した後、まっさらな PC で 1 行のインストール（README）を試す。`releases/latest` は公開したリリースだけを指すので、下書きのうちは試せない。
 
 ## 5. ストアに出す
 

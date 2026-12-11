@@ -21,23 +21,31 @@ There is no package for Linux or macOS.
 
 ## Install on Windows
 
-1. Download `ZeroPass-<version>-windows-x64.zip` from the [releases](https://github.com/makomo-oss/ZeroPass/releases).
-2. Check the download. With the [GitHub CLI](https://cli.github.com):
+There are three ways, which install the same files for every user of the PC. Windows asks for administrator rights once. ZeroPass goes to `C:\Program Files\ZeroPass`, where only administrators can change it: ZeroPass trusts its own programs by that place. The installer also adds ZeroPass to the Start menu and the `PATH`, starts it at logon for each user who has a vault, lets the sync daemon accept connections from your local subnet through Windows Firewall, and registers the uninstaller under "Installed apps".
 
-   ```powershell
-   gh attestation verify ZeroPass-<version>-windows-x64.zip --repo makomo-oss/ZeroPass
-   ```
+- **The setup**: download `ZeroPass-<version>-windows-x64-setup.exe` from the [latest release](https://github.com/makomo-oss/ZeroPass/releases/latest) and run it. When it is done, it offers to open ZeroPass.
+- **One line**: in PowerShell (not as administrator), run
 
-   It shows the workflow run and the commit that built the file, and fails if the file was not built there. (Comparing `Get-FileHash` with the release's `SHA256SUMS` only shows that the download is complete, not where it came from.)
-3. Extract the zip. In the extracted folder, run:
+  ```powershell
+  irm https://github.com/makomo-oss/ZeroPass/releases/latest/download/install-zeropass.ps1 | iex
+  ```
 
-   ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
-   ```
+  It downloads the setup of the latest release, checks that it is the file the release names (its SHA-256) and, if the [GitHub CLI](https://cli.github.com) is installed and signed in, that this repository built it, then runs it.
+- **The zip**: download `ZeroPass-<version>-windows-x64.zip`, extract it, and in the extracted folder run
 
-   Windows asks for administrator rights once. ZeroPass goes to `C:\Program Files\ZeroPass`, where only administrators can change it: ZeroPass trusts its own programs by that place. The installer also adds ZeroPass to the Start menu and the `PATH`, starts it at logon for each user who has a vault, lets the sync daemon accept connections from your local subnet through Windows Firewall, and registers the uninstaller under "Installed apps".
+  ```powershell
+  powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+  ```
 
-Beta releases are not code-signed yet, so Windows may warn about them, and where Smart App Control is on, it may refuse to run them.
+To check a file before you run it, with the GitHub CLI:
+
+```powershell
+gh attestation verify ZeroPass-<version>-windows-x64-setup.exe --repo makomo-oss/ZeroPass
+```
+
+It shows the workflow run and the commit that built the file, and fails if the file was not built there. (Comparing `Get-FileHash` with the release's `SHA256SUMS` only shows that the download is complete, not where it came from.)
+
+Beta releases are not code-signed yet, so Windows may warn about them: SmartScreen says that it does not know the publisher (choose **More info**, then **Run anyway**), and where Smart App Control is on, it may refuse to run them. If the setup fails, it says why; with `--quiet`, it leaves what it wrote in `C:\Program Files\ZeroPass Setup\setup.log`.
 
 ## Create your vault
 
@@ -116,9 +124,9 @@ Do not let the agent run JavaScript in that browser's pages, read its network tr
 
 ## Update
 
-ZeroPass never checks for updates by itself, and never contacts a server. To hear of new versions, watch the [releases](https://github.com/makomo-oss/ZeroPass/releases) (on GitHub: **Watch > Custom > Releases**, or the feed `https://github.com/makomo-oss/ZeroPass/releases.atom`). Security fixes are announced there and in the repository's security advisories.
+ZeroPass does not check for updates by itself yet, and never contacts a server. To hear of new versions, watch the [releases](https://github.com/makomo-oss/ZeroPass/releases) (on GitHub: **Watch > Custom > Releases**, or the feed `https://github.com/makomo-oss/ZeroPass/releases.atom`). Security fixes are announced there and in the repository's security advisories.
 
-To update, check and extract the new package as above, and run its `install.ps1`. Your vault is kept; a running ZeroPass is ended first and locks.
+To update, install the new release in any of the ways above: run its setup, run the one line again, or run the new zip's `install.ps1`. Your vault is kept; a running ZeroPass is ended first and locks.
 
 ## Uninstall
 

@@ -8,6 +8,9 @@ Check the download first (https://cli.github.com gives the gh command):
 
     gh attestation verify ZeroPass-<version>-windows-x64.zip --repo makomo-oss/ZeroPass
 
+    (The release's setup, ZeroPass-<version>-windows-x64-setup.exe, holds
+    these same files and runs install.ps1 for you.)
+
     It shows the workflow run and the commit that built the package. In a
     signed release, install.ps1 also checks that every program and script is
     signed with the same certificate, and shows who signed them.
@@ -59,9 +62,9 @@ Browser extension (fills your logins into web pages):
     PC that has them choose Devices > "Add a device", and enter the code it
     shows on this PC under "Passkeys" (or "One-time codes") > "Get the keys".
 
-Update: run the new package's install.ps1 in the same way; your vault is
-kept. ZeroPass never checks for updates by itself: watch
-https://github.com/makomo-oss/ZeroPass/releases for new versions.
+Update: run the new release's setup, or the new package's install.ps1 in the
+same way; your vault is kept. ZeroPass does not check for updates by itself
+yet: watch https://github.com/makomo-oss/ZeroPass/releases for new versions.
 
 Uninstall: "Installed apps" > ZeroPass > Uninstall, or:
 

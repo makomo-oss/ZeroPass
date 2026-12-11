@@ -1,0 +1,47 @@
+[package]
+name = "zp-setup"
+description = "ZeroPass setup for Windows: installs the package it carries, with administrator rights (ADR-0016)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+# This crate does not inherit the workspace lints: it needs `unsafe_code = "deny"`
+# instead of "forbid" so that the single `windows` module can opt in to the unsafe
+# code required to call Win32 (elevation, message boxes, the console). Keep the
+# rest in sync with the workspace table.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+print_stdout = "warn"
+
+# The package is compressed with raw DEFLATE (docs/spec/update.md §3.3).
+[dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
+# The icon, the manifest (which keeps Windows from elevating a program named
+# "setup" by itself) and the version information.
+embed-resource = "3.0.12"

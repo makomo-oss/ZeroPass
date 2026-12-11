@@ -8,7 +8,8 @@ different paths, and checks that the two packages are the same (ADR-0015).
 The copies are git worktrees of HEAD: changes that are not committed are not
 in them. Each builds into its own target directory, from nothing, with
 scripts\package-windows.ps1; scripts\compare-packages.ps1 then compares the
-two packages file by file. This takes two full release builds.
+two packages file by file, and the two setups and one-line installation
+scripts are compared byte for byte. This takes two full release builds.
 
 The two builds run on this machine, with the same tools. That the same tools
 on another machine give the same files is what the release workflow checks
@@ -56,6 +57,22 @@ try {
     }
     & (Join-Path $PSScriptRoot 'compare-packages.ps1') -Reference $packages[0] -Candidate $packages[1]
     $same = $LASTEXITCODE -eq 0
+    # The setup and the one-line installation script, byte for byte (the
+    # builds are not signed).
+    foreach ($pattern in '*-setup.exe', 'install-zeropass.ps1') {
+        $files = @(foreach ($copy in $copies) {
+                $found = @(Get-ChildItem -LiteralPath (Join-Path $copy 'target\package') -File -Filter $pattern)
+                if ($found.Count -ne 1) { throw "expected one $pattern in $copy\target\package" }
+                $found[0].FullName
+            })
+        $hashes = @($files | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash })
+        if ($hashes[0] -ne $hashes[1]) {
+            Write-Host "differs: $(Split-Path -Leaf $files[0])"
+            $same = $false
+        } else {
+            Write-Host "the same: $(Split-Path -Leaf $files[0])"
+        }
+    }
 } finally {
     if ($Keep) {
         Write-Host "kept the copies in $WorkDir (remove them with git worktree remove --force)"

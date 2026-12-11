@@ -7,22 +7,30 @@ Under development; not ready for real secrets yet. The plan and progress are in 
 
 How to use ZeroPass, back it up and recover it, and how it protects your vault: [`docs/user/`](docs/user/README.md). To report a vulnerability: [`SECURITY.md`](SECURITY.md).
 
-## Installing on Windows (development builds)
+## Installing on Windows
+
+**[Download the latest release](https://github.com/makomo-oss/ZeroPass/releases/latest)** (Windows 11 on x64; the first beta is still to come) and run `ZeroPass-<version>-windows-x64-setup.exe`. Or, in PowerShell:
 
 ```powershell
-# Build the package (target\package\ZeroPass-<version>-windows-x64)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
-# Install it for every user of this PC (as administrator)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\target\package\ZeroPass-0.0.0-windows-x64\install.ps1
-# Then, as yourself, in a new terminal
-zp-cli init
+irm https://github.com/makomo-oss/ZeroPass/releases/latest/download/install-zeropass.ps1 | iex
 ```
 
-ZeroPass goes to `C:\Program Files\ZeroPass` and starts at logon for users who have a vault; your vault is kept in `%LOCALAPPDATA%\ZeroPass\Vault`. Why it is installed this way: [ADR-0008](docs/adr/0008-windows-installation.md).
+which downloads the setup of the latest release, checks that it is the file the release names (and, with the [GitHub CLI](https://cli.github.com) signed in, that this repository built it) and runs it. Either way, Windows asks once for administrator rights: ZeroPass goes to `C:\Program Files\ZeroPass` for every user of the PC and starts at logon for users who have a vault. Then open ZeroPass from the Start menu to create your vault, which is kept in `%LOCALAPPDATA%\ZeroPass\Vault`. The release's zip holds the same files, with the `install.ps1` that the setup runs. Why it is installed this way: [ADR-0008](docs/adr/0008-windows-installation.md), [ADR-0016](docs/adr/0016-setup-and-update-checks.md). Step by step: the [user guide](docs/user/guide.md#install-on-windows).
+
+The beta is not code-signed yet: Windows SmartScreen may say that it does not know the publisher (**More info**, then **Run anyway**).
+
+To build and install it yourself:
+
+```powershell
+# Build the package, its setup and its zip (in target\package)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-windows.ps1
+# Install it for every user of this PC (Windows asks for administrator rights)
+.\target\package\ZeroPass-0.0.0-windows-x64-setup.exe
+```
 
 ## Releases and updates
 
-Releases go to this repository's [Releases](https://github.com/makomo-oss/ZeroPass/releases) page (the first beta is still to come). ZeroPass runs no server and never checks for updates by itself: watch the releases to hear of new versions, and update by running the new package's `install.ps1` (your vault is kept).
+Releases go to this repository's [Releases](https://github.com/makomo-oss/ZeroPass/releases) page. ZeroPass runs no server and does not check for updates by itself yet: watch the releases to hear of new versions, and update by running the new release's setup, or the line above, again (your vault is kept).
 
 Every file of a release can be checked. `gh attestation verify <file> --repo makomo-oss/ZeroPass` shows the workflow run and the commit that built it. The build is reproducible: build the same commit with `scripts\package-windows.ps1` and compare the two packages with `scripts\compare-packages.ps1` (the release's `buildinfo.txt` names the tools it was built with). Why it works this way: [ADR-0015](docs/adr/0015-releases-and-updates.md).
 
