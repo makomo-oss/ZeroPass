@@ -85,7 +85,7 @@ if ($PublicKey) {
     if ($LASTEXITCODE -ne 0) {
         throw "git does not know $Tag here: fetch the tags (git fetch --tags) and try again"
     }
-    $found = [regex]::Match(($keys -join "`n"), 'PUBLIC_KEY: Option<&str> = Some\("(RW[A-Za-z0-9+/]{54})"\)')
+    $found = [regex]::Match(($keys -join "`n"), 'PUBLIC_KEY: Option<&str> =\s*Some\(\s*"(RW[A-Za-z0-9+/]{54})"\s*\)')
     if (-not $found.Success) {
         throw "$Tag holds no public key in bins/zp-update/src/keys.rs: its zp-update cannot check a signature"
     }
