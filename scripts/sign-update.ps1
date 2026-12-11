@@ -15,7 +15,8 @@ section 4). It
 3. asks, then signs it with minisign, which asks for the key's password; the
    trusted comment is "ZeroPass <version>",
 4. checks the signature with the public key of the tagged commit
-   (bins/zp-update/src/keys.rs): the key that this release's zp-update holds,
+   (bins/zp-update/src/keys.rs), or the one given: the key that the
+   versions which will check this release hold,
 5. adds update.json.minisig to the draft.
 
 It needs git, the GitHub CLI (signed in, with the right to change the
@@ -28,6 +29,12 @@ The tag of the drafted release: v<version>.
 .PARAMETER SecretKey
 The minisign secret key: by default %USERPROFILE%\.minisign\minisign.key.
 
+.PARAMETER PublicKey
+The public key to check the signature with (the second line of
+minisign.pub). By default the one in bins/zp-update/src/keys.rs of the tagged
+commit. The release that brings a new key is signed with the old one, which
+the installed versions hold (ADR-0016): give the old public key here.
+
 .PARAMETER Replace
 Replaces an update.json.minisig that the draft already has.
 
@@ -38,6 +45,7 @@ Replaces an update.json.minisig that the draft already has.
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
     [string]$SecretKey = (Join-Path $env:USERPROFILE '.minisign\minisign.key'),
+    [string]$PublicKey,
     [switch]$Replace
 )
 
@@ -67,16 +75,22 @@ if (-not (Test-Path -LiteralPath $SecretKey -PathType Leaf)) {
     throw "there is no secret key at $SecretKey (docs/release.md, section 1)"
 }
 
-# The public key that this release's zp-update holds.
-$keys = @(& git -C $root show "${Tag}:bins/zp-update/src/keys.rs")
-if ($LASTEXITCODE -ne 0) {
-    throw "git does not know $Tag here: fetch the tags (git fetch --tags) and try again"
+# The public key that the versions which will check this release hold.
+if ($PublicKey) {
+    if ($PublicKey -cnotmatch '^RW[A-Za-z0-9+/]{54}$') {
+        throw 'the public key is not a minisign public key (the second line of minisign.pub)'
+    }
+} else {
+    $keys = @(& git -C $root show "${Tag}:bins/zp-update/src/keys.rs")
+    if ($LASTEXITCODE -ne 0) {
+        throw "git does not know $Tag here: fetch the tags (git fetch --tags) and try again"
+    }
+    $found = [regex]::Match(($keys -join "`n"), 'PUBLIC_KEY: Option<&str> = Some\("(RW[A-Za-z0-9+/]{54})"\)')
+    if (-not $found.Success) {
+        throw "$Tag holds no public key in bins/zp-update/src/keys.rs: its zp-update cannot check a signature"
+    }
+    $PublicKey = $found.Groups[1].Value
 }
-$found = [regex]::Match(($keys -join "`n"), 'PUBLIC_KEY: Option<&str> = Some\("(RW[A-Za-z0-9+/]{54})"\)')
-if (-not $found.Success) {
-    throw "$Tag holds no public key in bins/zp-update/src/keys.rs: its zp-update cannot check a signature"
-}
-$publicKey = $found.Groups[1].Value
 
 $work = Join-Path ([System.IO.Path]::GetTempPath()) ('ZeroPass-sign-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -135,8 +149,8 @@ try {
     $signature = Join-Path $work 'update.json.minisig'
     Invoke-Tool 'minisign' @('-S', '-s', $SecretKey, '-m', $info, '-x', $signature, '-t', "ZeroPass $version")
 
-    # 4. Check it as the release's zp-update will: its key, the current form.
-    Invoke-Tool 'minisign' @('-V', '-H', '-P', $publicKey, '-m', $info, '-x', $signature)
+    # 4. Check it as zp-update will: that key, the current form only.
+    Invoke-Tool 'minisign' @('-V', '-H', '-P', $PublicKey, '-m', $info, '-x', $signature)
     $lines = @(Get-Content -LiteralPath $signature)
     if ($lines.Count -lt 4 -or $lines[2] -cne "trusted comment: ZeroPass $version") {
         throw 'the signature does not carry the trusted comment "ZeroPass <version>"'
