@@ -83,6 +83,23 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: first
+      # Build with the Node.js the first build names, as anyone who checks a
+      # release does: runners of the same image do not all hold the same one.
+      # Rust is fixed by rust-toolchain.toml; the C/C++ build tools are the
+      # runner's.
+      - name: Read the first build's tools
+        id: first
+        shell: pwsh
+        run: |
+          $info = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath first -Filter *.buildinfo.txt)[0].FullName
+          $node = @($info | Where-Object { $_ -match '^node: v\d+\.\d+\.\d+,' })
+          if ($node.Count -ne 1) { throw 'the build information names no Node.js version' }
+          $null = $node[0] -match '^node: v(\d+\.\d+\.\d+),'
+          "node=$($Matches[1])" >> $env:GITHUB_OUTPUT
       # Another machine, and another directory than the first build's.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -90,32 +107,31 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          node-version: ${{ steps.first.outputs.node }}
       - name: Build the package
         shell: pwsh
         working-directory: second/copy
         run: ./scripts/package-windows.ps1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: package
-          path: first
       - name: Compare the two packages
         shell: pwsh
         working-directory: second/copy
         run: |
           $first = Join-Path $env:GITHUB_WORKSPACE 'first'
+          $a = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath $first -Filter *.buildinfo.txt)[0].FullName
+          $b = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath target/package -Filter *.buildinfo.txt)[0].FullName
+          $source = @($a | Where-Object { $_ -like 'source: *' })
+          if ($source.Count -ne 1 -or $b -notcontains $source[0]) { throw 'the two builds are not of the same commit' }
+          # Tools that differ (the runner's C/C++ build tools, say) are worth
+          # knowing, but what has to be the same is the files.
+          $difference = Compare-Object $a $b
+          if ($difference) {
+            Write-Host 'the build information differs (<= the first build, => this one):'
+            $difference | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          }
           $zip = @(Get-ChildItem -LiteralPath $first -Filter *.zip)[0].FullName
           $package = @(Get-ChildItem -LiteralPath target/package -Directory)[0].FullName
           ./scripts/compare-packages.ps1 -Reference $zip -Candidate $package
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # Same commit and same tools: the build information is the same too.
-          $a = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath $first -Filter *.buildinfo.txt)[0].FullName
-          $b = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath target/package -Filter *.buildinfo.txt)[0].FullName
-          $difference = Compare-Object $a $b
-          if ($difference) {
-            $difference | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
-            throw 'the build information differs'
-          }
 
   sbom:
     name: software bills of materials
