@@ -1,9 +1,11 @@
 name: Release
 
-# Builds the Windows package of a release, builds it again on another machine
-# and in another directory to check that the files come out the same, writes
-# the software bills of materials, and makes a draft GitHub release whose
-# files carry provenance attestations (docs/adr/0015-releases-and-updates.md).
+# Builds the Windows package of a release (the zip, the setup and the
+# one-line installation script), builds it again on another machine and in
+# another directory to check that the files come out the same, writes the
+# software bills of materials, and makes a draft GitHub release whose files
+# carry provenance attestations (docs/adr/0015-releases-and-updates.md,
+# docs/adr/0016-setup-and-update-checks.md).
 #
 # A tag v<version> (the workspace version) makes a draft release; the owner
 # reads it and publishes it. This workflow never publishes a release, and
@@ -25,6 +27,8 @@ on:
       - .github/release-notes.md
       - scripts/package-windows.ps1
       - scripts/compare-packages.ps1
+      - bins/zp-setup/**
+      - packaging/windows/install-zeropass.ps1
       - scripts/sbom.sh
       - rust-toolchain.toml
       - Cargo.toml
@@ -74,6 +78,8 @@ jobs:
           path: |
             target/package/*.zip
             target/package/*.buildinfo.txt
+            target/package/*-setup.exe
+            target/package/install-zeropass.ps1
           if-no-files-found: error
           retention-days: 7
 
@@ -132,6 +138,17 @@ jobs:
           $package = @(Get-ChildItem -LiteralPath target/package -Directory)[0].FullName
           ./scripts/compare-packages.ps1 -Reference $zip -Candidate $package
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The setup and the one-line installation script, byte for byte
+          # (neither build is signed).
+          foreach ($pattern in '*-setup.exe', 'install-zeropass.ps1') {
+            $a = @(Get-ChildItem -LiteralPath $first -File -Filter $pattern)
+            $b = @(Get-ChildItem -LiteralPath target/package -File -Filter $pattern)
+            if ($a.Count -ne 1 -or $b.Count -ne 1) { throw "expected one $pattern in each build" }
+            if ((Get-FileHash -LiteralPath $a[0].FullName).Hash -ne (Get-FileHash -LiteralPath $b[0].FullName).Hash) {
+              throw "the two builds differ: $($a[0].Name)"
+            }
+            Write-Host "the same: $($a[0].Name)"
+          }
 
   sbom:
     name: software bills of materials
@@ -199,7 +216,8 @@ jobs:
         run: |
           version="${TAG#v}"
           sed "s/{version}/$version/g" .github/release-notes.md > notes.md
-          prerelease=()
-          if [[ "$version" == *-* ]]; then prerelease=(--prerelease); fi
+          # Not a pre-release, not even a beta: the one-line installation and
+          # the update checks read the latest release, which GitHub never
+          # makes of a pre-release (ADR-0016, 5).
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
-            --title "ZeroPass $version" --notes-file notes.md "${prerelease[@]}" assets/*
+            --title "ZeroPass $version" --notes-file notes.md assets/*

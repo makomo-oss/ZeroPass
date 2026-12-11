@@ -1,6 +1,6 @@
 # 配布と更新（Windows）
 
-- 版: 1.0（2026-12-11、P8-06）
+- 版: 1.1（2026-12-11、P8-07）
 - 関連: [ADR-0016](../adr/0016-setup-and-update-checks.md)、[ADR-0015](../adr/0015-releases-and-updates.md)、[ADR-0008](../adr/0008-windows-installation.md)、[脅威モデル](../threat-model.md) §5.11
 
 Windows 版をどう入れ、どう更新するか。セットアップの exe（`zp-setup`）、1 行のインストール、リリースに置く更新の情報（`update.json`）とその署名、更新を確かめるプログラム（`zp-update`）、デスクトップアプリでの知らせ方を定める。
@@ -33,24 +33,30 @@ Windows 版をどう入れ、どう更新するか。セットアップの exe�
 
 ```text
 ZeroPass-<版>-windows-x64-setup.exe [--quiet] [--no-launch]
+ZeroPass-<版>-windows-x64-setup.exe --extract <ディレクトリ>
 ```
 
 - 引数なし: 管理者の確認（UAC）の後、`install.ps1` の出力を窓（コンソール）に出しながら入れる。失敗すれば、窓は Enter を押すまで残る（理由を読めるように）。終われば、結果を知らせ、入ったなら「ZeroPass を開くか」を尋ねる。
 - `--quiet`: 何も尋ねず、窓も出さない（CI のため）。UAC の確認は出る。`install.ps1` の出力はログ（§3.2）に書く。
 - `--no-launch`: 終わっても ZeroPass を開くかを尋ねない。
-- 終了コード: 0 は入った、1 は失敗した、2 は利用者が UAC の確認を断った。
+- `--extract <ディレクトリ>`: 中身（§3.3）を、空の、またはまだないディレクトリに書き出すだけで、入れない（管理者の権限は要らない）。セットアップが zip と同じファイルを持つことを確かめるため（`scripts/compare-packages.ps1` で比べられる）。ほかのオプションとは併せない。
+- 終了コード: 0 は入った（`--extract` では書き出した）、1 は失敗した、2 は利用者が UAC の確認を断った。
+- 知らない引数は失敗とし、使い方を伝える（`--quiet` か `--extract` があれば標準エラーに、なければメッセージボックスで）。
 
 ### 3.2 手順
 
-1. 権限のないまま起動する（マニフェストは `asInvoker`）。
+1. 権限のないまま起動する（マニフェストは `asInvoker`。マニフェストがなければ、名前に「setup」を含むので、Windows が起動の前に管理者の権限を求めてしまう）。中身を取り出して形式と版を確かめ（§3.3）、中身がない、壊れているなら、管理者の権限を求めずに失敗とする。
+   - すでに管理者の権限で動いていれば（管理者のターミナル、CI）、起動し直さず、その場で 3. を行う。終わっても ZeroPass を開くかを尋ねず、スタートメニューから開くよう伝える（開けば、ZeroPass も管理者の権限で動いてしまう）。
 2. 自分を管理者の権限で起動し直し（`ShellExecuteEx`、動詞 `runas`、内部の引数 `--elevated`）、終わるのを待つ。
 3. 管理者の権限で動く側:
    1. `%ProgramFiles%\ZeroPass Setup\` の下に、新しいディレクトリ（名前は乱数）を作る。Program Files の下なので、アクセス権を受け継ぎ、利用者は読めるが書き換えられない。すでにあれば作り直さず、失敗とする。
    2. 中身（§3.3）をそこに取り出す。
-   3. `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File <そこ>\install.ps1` を実行する。`--quiet` でなければ、新しいコンソールの窓（題は「ZeroPass setup」）で実行し、失敗したら Enter を待つ。`--quiet` なら、標準出力と標準エラーを `%ProgramFiles%\ZeroPass Setup\setup.log` に書く。
+   3. `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <そこ>\install.ps1` を実行する（標準入力は空。`install.ps1` は何も尋ねない）。モジュールの場所（`PSModulePath`）は `%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules` にする。セットアップを起動したプログラムのものは渡さない。PowerShell 7 のものだと、Windows PowerShell は PowerShell 7 のモジュールを読もうとして失敗する。また、管理者の権限で動くインストーラーが、利用者のドキュメントのフォルダーにあるモジュールを読まないようにする。`--quiet` でなければ、新しいコンソールの窓（題は「ZeroPass setup」）で実行し、失敗したら Enter を待つ。`--quiet` なら、標準出力と標準エラーを `%ProgramFiles%\ZeroPass Setup\setup.log` に書く。
    4. 取り出したディレクトリを消す。`setup.log` は失敗したときだけ残し、ほかに何も残らなければ `%ProgramFiles%\ZeroPass Setup\` も消す（`uninstall.ps1` も消す）。
-   5. `install.ps1` の終了コードで終わる。
-4. 権限のない側: 入ったなら、`--quiet` でも `--no-launch` でもなければ、ZeroPass を開くかを尋ね、開くなら `%ProgramFiles%\ZeroPass\zeropass.exe` を権限のないまま起動する。
+   5. 入れば 0、失敗すれば 1 で終わる。
+4. 権限のない側: 入ったなら、`--quiet` でも `--no-launch` でもなければ、ZeroPass を開くかを尋ね、開くなら `%ProgramFiles%\ZeroPass\zeropass.exe` を権限のないまま起動する。管理者の権限で動いた側が 1 で終わったなら、理由はそちらが伝えている。ほかの終了コードなら、思わぬ形で止まったと伝える。
+
+`%ProgramFiles%` と `System32` は、環境変数ではなく Windows に尋ねる（`SHGetKnownFolderPath`、`GetSystemDirectoryW`）。
 
 管理者の権限で動く側は、利用者が書き換えられる場所に書かない（シンボリックリンクなどで別のファイルを書かせられないように）。ログも Program Files の下に置く。
 
@@ -63,12 +69,18 @@ ZeroPass-<版>-windows-x64-setup.exe [--quiet] [--no-launch]
   - ファイルごとに、パスの長さ（u16、リトルエンディアン）、パス（UTF-8、区切りは `/`）、大きさ（u64、リトルエンディアン）、中身。
   - 終わりに、長さ 0 のパス。
 - ファイルはパスのバイト順に並べ、時刻も属性も持たない。同じパッケージからは同じ中身になる。
-- 取り出すとき、パスを確かめる: 空でない、260 バイト以下、絶対パスでない、要素が空・`.`・`..` でない、制御文字と `\:*?"<>|` を含まない。合計の大きさは 1 GiB まで。
-- `VERSION` と `install.ps1` を含まなければ、壊れているとする。
+- 取り出すとき、パスを確かめる: 空でない、260 バイト以下、絶対パスでない、要素が空・`.`・`..` でない、制御文字と `\:*?"<>|` を含まない、末尾が `.` や空白でない、装置の名前（`CON`、`PRN`、`AUX`、`NUL`、`COM1`〜`COM9`、`LPT1`〜`LPT9`。後ろに `.` と拡張子が付いても同じ）でない。パスのバイト順に並んでいなければ（同じパスが 2 度あっても）、壊れているとする。合計の大きさは 1 GiB まで。
+- `VERSION`（版。英数字と `.`、`-`、`+` だけで 64 文字まで）と `install.ps1` を含まなければ、壊れているとする。
+- ファイルは、新しく作る（すでにあるファイルを上書きしない）。
 
 ### 3.4 ビルド
 
-`scripts/package-windows.ps1` は、パッケージのディレクトリを作ってから、環境変数 `ZEROPASS_SETUP_PACKAGE` にそのディレクトリを渡して `zp-setup` をビルドし、`<版>-windows-x64-setup.exe` として置く。変数がなければ、中身を持たないセットアップになり、実行すると「パッケージを含まない」と言って終わる（ワークスペースのビルドやテストのため）。セットアップもパッケージと同じフラグでビルドするので、同じパッケージからは同じファイルになる。リリースのワークフローは、2 つのビルドのセットアップも比べる。
+`scripts/package-windows.ps1` は、パッケージのディレクトリを作って（証明書があれば署名して）から、環境変数 `ZEROPASS_SETUP_PACKAGE` にそのディレクトリを渡して `zp-setup` をビルドし、`ZeroPass-<版>-windows-x64-setup.exe` として置く。変数がなければ、中身を持たないセットアップになり、実行すると「パッケージを含まない」と言って終わる（ワークスペースのビルドやテストのため）。
+
+- 中身は、ビルドスクリプトが圧縮する（miniz_oxide、レベル 9）。アイコン、マニフェスト、版の情報（`FileDescription` は「ZeroPass setup」）も組み込む。
+- パッケージのスクリプトは、できたセットアップを `--extract` で取り出し、パッケージと同じファイルであることを確かめる。違えば止まる。
+- セットアップもパッケージと同じフラグでビルドするので、同じパッケージからは同じファイルになる。`buildinfo.txt` は、署名する前のセットアップの SHA-256 も載せる。リリースのワークフローと `scripts/check-reproducible.ps1` は、2 つのビルドのセットアップと `install-zeropass.ps1` をバイトごとに比べる。
+- コード署名を始めたら（ADR-0015 の 4）、セットアップは署名したファイルを持つので、バイトごとには比べられない。そのときは、取り出した中身を `scripts/compare-packages.ps1` で比べる（署名を除いて比べる）。
 
 ## 4. 1 行のインストール（`install-zeropass.ps1`）
 
@@ -76,13 +88,15 @@ ZeroPass-<版>-windows-x64-setup.exe [--quiet] [--no-launch]
 irm https://github.com/makomo-oss/ZeroPass/releases/latest/download/install-zeropass.ps1 | iex
 ```
 
-ワークフローが、`packaging/windows/install-zeropass.ps1` の `{version}`、`{setup}`、`{sha256}` を埋めて作る。
+`scripts/package-windows.ps1` が、`packaging/windows/install-zeropass.ps1` の `{version}`、`{setup}`、`{sha256}` を埋めて作る（セットアップに署名したなら、署名した後の SHA-256）。埋めていない雛形は、何もせずにそう伝える。ASCII だけで書く（`irm` が文字コードをどう読んでも同じになる）。
 
 1. 64 ビットの Windows でなければ止まる。
 2. `https://github.com/makomo-oss/ZeroPass/releases/download/v{version}/{setup}` を、`%TEMP%` の新しいディレクトリに取ってくる。
 3. SHA-256 を `{sha256}` と比べる。違えば止まる。
-4. `gh` があれば、`gh attestation verify <セットアップ> --repo makomo-oss/ZeroPass` で来歴を確かめる。確かめられなければ止まる。
-5. セットアップを実行して待ち、結果を伝える。取ってきたファイルを消す。
+4. `gh` があり、サインインしていて（`gh auth status`）、`gh attestation` を持つ版なら、`gh attestation verify <セットアップ> --repo makomo-oss/ZeroPass` で来歴を確かめる。確かめられなければ止まる。サインインしていない、古いなら、確かめないことを伝えて続ける。
+5. セットアップを `--quiet` で実行して待ち（UAC の確認は出る）、結果を伝える。失敗したなら、セットアップのログ（§3.2）があれば見せる。取ってきたファイルを消す。
+
+Windows PowerShell 5.1 でも動く（GitHub が求める TLS 1.2 を足す。外部のプログラムが標準エラーに書くことで止まらないようにする）。CI は、ダウンロードの代わりに手元のセットアップを渡して、この流れを実行する（`scripts/smoke-install-windows.ps1` の 5）。
 
 `iex` で利用者の PowerShell の中で動くので、`exit` を使わない（窓が閉じる）。すべてを 1 つのスクリプトブロックの中で行う。
 
@@ -187,3 +201,4 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 | 版 | 日付 | タスク | 内容 |
 |---|---|---|---|
 | 1.0 | 2026-12-11 | P8-06 | 初版 |
+| 1.1 | 2026-12-11 | P8-07 | セットアップと 1 行のインストールを作って決めたこと: `--extract`、知らない引数、すでに管理者の権限で動いているとき、`-NonInteractive`、パスの確かめ方（末尾、装置の名前、順序）、ビルドでの確かめ方と署名したときの比べ方、インストーラーに渡すモジュールの場所（§3）。1 行のインストールは `--quiet` で実行し、`gh` はサインインしているときだけ使う（§4） |

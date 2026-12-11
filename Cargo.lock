@@ -6681,6 +6681,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "zp-setup"
+version = "0.0.0"
+dependencies = [
+ "embed-resource",
+ "miniz_oxide 0.9.1",
+ "windows",
+]
+
+[[package]]
 name = "zp-sync"
 version = "0.0.0"
 dependencies = [

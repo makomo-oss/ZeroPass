@@ -2,8 +2,9 @@
 #Requires -RunAsAdministrator
 <#
 .SYNOPSIS
-Installs the Windows package on this (clean) machine, uses it, and removes it
-again (P3-07). CI runs it on a fresh runner; it needs administrator rights,
+Installs the Windows package on this (clean) machine, uses it, installs it
+again with the release's one-line installation and setup, and removes it
+(P3-07, P8-07). CI runs it on a fresh runner; it needs administrator rights,
 like the installer.
 
 .PARAMETER Package
@@ -162,8 +163,27 @@ if (-not $app.WaitForExit(60000)) {
 }
 Assert ((Test-Path $startup) -and ((Get-Content -LiteralPath $startup -Raw) -match '^\d+')) "the desktop application started and drew its first screen ($((Get-Content -LiteralPath $startup -Raw).Trim()) ms on this runner)"
 
-# 5. Installing again over the running programs replaces them.
-& (Join-Path $Package 'install.ps1')
+# 5. Installing again over the running programs replaces them. This time with
+#    the one-line installation of the release, which downloads the setup (here
+#    it is copied) and runs it quietly (docs/spec/update.md, sections 3, 4).
+$packageName = Split-Path -Leaf $Package
+$setupFile = Join-Path (Split-Path -Parent $Package) "$packageName-setup.exe"
+$oneLine = Join-Path (Split-Path -Parent $Package) 'install-zeropass.ps1'
+Assert ((Test-Path -LiteralPath $setupFile) -and (Test-Path -LiteralPath $oneLine)) 'the package comes with its setup and its one-line installation'
+$script:downloads = @()
+function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing) {
+    $script:downloads += $Uri
+    Copy-Item -LiteralPath $setupFile -Destination $OutFile
+}
+# Without the GitHub CLI's sign-in: the CI build has no attestation to check.
+Remove-Item -LiteralPath Env:GH_TOKEN, Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
+$version = (Get-Content -LiteralPath (Join-Path $Package 'VERSION') -Raw).Trim()
+$said = Invoke-Expression (Get-Content -LiteralPath $oneLine -Raw) 6>&1 | Out-String
+Write-Host $said
+Assert ($script:downloads.Count -eq 1 -and $script:downloads[0] -eq "https://github.com/makomo-oss/ZeroPass/releases/download/v$version/$packageName-setup.exe") 'the one-line installation downloads the setup of its release'
+Assert ($said -match "ZeroPass $([regex]::Escape($version)) is installed") 'the setup installed ZeroPass'
+Assert (-not (Test-Path -LiteralPath (Join-Path $env:ProgramFiles 'ZeroPass Setup'))) 'the setup left nothing behind'
+Remove-Item -LiteralPath Function:Invoke-WebRequest
 Assert ((Invoke-Cli @('daemon', 'status')) -match 'the vault daemon is not running') 'reinstalling ended the running daemons'
 Assert (-not (Get-Process -Name 'zp-vaultd', 'zp-syncd' -ErrorAction SilentlyContinue)) 'no ZeroPass process is left'
 
@@ -211,9 +231,13 @@ try {
     Remove-LocalUser -Name $user -ErrorAction SilentlyContinue
 }
 
-# 7. Uninstall.
+# 7. Uninstall. A setup that failed would have left its log; that goes too.
+$setupWork = Join-Path $env:ProgramFiles 'ZeroPass Setup'
+New-Item -ItemType Directory -Force -Path $setupWork | Out-Null
+Set-Content -LiteralPath (Join-Path $setupWork 'setup.log') -Value 'what a setup that failed wrote'
 & (Join-Path $destination 'uninstall.ps1')
 Assert (-not (Test-Path $destination)) 'the programs are gone'
+Assert (-not (Test-Path -LiteralPath $setupWork)) "a failed setup's log is gone"
 Assert ($null -eq (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').PSObject.Properties['ZeroPass']) 'nothing starts at logon any more'
 Assert (-not (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ZeroPass')) 'ZeroPass is no longer listed'
 $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')

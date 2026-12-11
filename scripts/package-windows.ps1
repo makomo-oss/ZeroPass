@@ -215,18 +215,19 @@ $buildInfo = @(
     ''
     'files before signing (SHA-256):'
 ) + $hashes
-Set-Content -LiteralPath (Join-Path $OutDir "$name.buildinfo.txt") -Value $buildInfo -Encoding ascii
-
 # 3. Sign, if a certificate was given.
+$certificate = $null
 if ($CertificateThumbprint) {
-    $certificate = @(Get-ChildItem -Path Cert:\CurrentUser\My, Cert:\LocalMachine\My |
+    $certificates = @(Get-ChildItem -Path Cert:\CurrentUser\My, Cert:\LocalMachine\My |
         Where-Object { $_.Thumbprint -eq $CertificateThumbprint -and $_.HasPrivateKey })
-    if ($certificate.Count -eq 0) {
+    if ($certificates.Count -eq 0) {
         throw "no certificate with thumbprint $CertificateThumbprint and its private key"
     }
-    $files = @(Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Extension -in '.exe', '.ps1' })
+    $certificate = $certificates[0]
+}
+function Set-Signature([System.IO.FileInfo[]]$files) {
     foreach ($file in $files) {
-        $arguments = @{ FilePath = $file.FullName; Certificate = $certificate[0]; HashAlgorithm = 'SHA256' }
+        $arguments = @{ FilePath = $file.FullName; Certificate = $certificate; HashAlgorithm = 'SHA256' }
         if ($TimestampUrl) { $arguments.TimestampServer = $TimestampUrl }
         $signed = Set-AuthenticodeSignature @arguments
         if (-not $signed.SignerCertificate -or $signed.SignerCertificate.Thumbprint -ne $CertificateThumbprint) {
@@ -238,19 +239,66 @@ if ($CertificateThumbprint) {
             Write-Warning "$($file.Name): $($signed.StatusMessage)"
         }
     }
+}
+if ($certificate) {
+    $files = @(Get-ChildItem -LiteralPath $stage -File | Where-Object { $_.Extension -in '.exe', '.ps1' })
+    Set-Signature $files
     if (-not $TimestampUrl) {
         Write-Warning 'signed without a time stamp: the signatures end with the certificate'
     }
-    Write-Host "signed $($files.Count) files with $($certificate[0].Subject)"
+    Write-Host "signed $($files.Count) files with $($certificate.Subject)"
 } else {
     Write-Warning 'no certificate given: the package is NOT signed'
 }
 
-# 4. Pack.
-$zip = Join-Path $OutDir "$name.zip"
+# 4. The setup (docs/spec/update.md, section 3): zp-setup, built with the same flags,
+#    carrying the package as it is now (signed, if it was). Unpacked, it must
+#    give back the package's files and nothing else.
+$out = (Resolve-Path -LiteralPath $OutDir).Path
+$env:ZEROPASS_SETUP_PACKAGE = (Resolve-Path -LiteralPath $stage).Path
+try {
+    Invoke-Checked 'cargo' @('build', '--release', '--locked', '-p', 'zp-setup')
+} finally {
+    Remove-Item -LiteralPath Env:ZEROPASS_SETUP_PACKAGE -ErrorAction SilentlyContinue
+}
+$setupName = "$name-setup.exe"
+$setup = Join-Path $out $setupName
+Copy-Item -LiteralPath (Join-Path $targetDir 'release\zp-setup.exe') -Destination $setup -Force
+$unpacked = Join-Path ([System.IO.Path]::GetTempPath()) ('zeropass-setup-' + [guid]::NewGuid())
+try {
+    $process = Start-Process -FilePath $setup -ArgumentList '--extract', "`"$unpacked`"" -NoNewWindow -PassThru
+    $null = $process.Handle
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) {
+        throw "the setup could not unpack its package (exit code $($process.ExitCode))"
+    }
+    & (Join-Path $PSScriptRoot 'compare-packages.ps1') -Reference $stage -Candidate $unpacked
+    if ($LASTEXITCODE -ne 0) { throw 'the setup does not hold the package' }
+} finally {
+    Remove-Item -LiteralPath $unpacked -Recurse -Force -ErrorAction SilentlyContinue
+}
+$setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+$buildInfo += @('', 'the setup before signing (SHA-256):', "$setupHash  $setupName")
+Set-Content -LiteralPath (Join-Path $out "$name.buildinfo.txt") -Value $buildInfo -Encoding ascii
+if ($certificate) {
+    Set-Signature @(Get-Item -LiteralPath $setup)
+    $setupHash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+# 5. Pack.
+$zip = Join-Path $out "$name.zip"
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
 $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 Set-Content -LiteralPath "$zip.sha256" -Value "$hash  $name.zip" -Encoding ascii
+
+# 6. The one-line installation (docs/spec/update.md, section 4): the template, with
+#    this version, the setup's name and its SHA-256.
+$template = [System.IO.File]::ReadAllText((Join-Path $root 'packaging\windows\install-zeropass.ps1'))
+$oneLine = $template.Replace('{version}', $version).Replace('{setup}', $setupName).Replace('{sha256}', $setupHash)
+[System.IO.File]::WriteAllText((Join-Path $out 'install-zeropass.ps1'), $oneLine, (New-Object System.Text.UTF8Encoding $false))
+
 Write-Host "package: $zip"
 Write-Host "sha256:  $hash"
+Write-Host "setup:   $setup"
+Write-Host "sha256:  $setupHash"
