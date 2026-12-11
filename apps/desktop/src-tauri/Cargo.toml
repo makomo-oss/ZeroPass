@@ -30,6 +30,8 @@ qrcode = { version = "0.14.1", default-features = false, features = ["svg"] }
 # 0.17: the last that binds the GTK 3 version Tauri uses (gtk-sys 0.18).
 rfd = { version = "0.17.2", default-features = false, features = ["gtk3", "common-controls-v6"] }
 serde = { version = "1.0.229", features = ["derive"] }
+# What zp-update prints with --json (docs/spec/update.md §6.6).
+serde_json = "1.0.154"
 # Always the production build: assets embedded from `../dist`, no development
 # server, no devtools in release (docs/adr/0009-desktop-application.md).
 # `dynamic-acl` is off: the page gets the capabilities in `capabilities/`

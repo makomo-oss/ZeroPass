@@ -7,11 +7,14 @@
     api,
     domainState,
     errorMessage,
+    updates,
     type AgentRequest,
     type AppInfo,
     type Status,
+    type UpdateStatus,
   } from "./lib/api";
   import AgentApproval from "./lib/components/AgentApproval.svelte";
+  import UpdateOffer from "./lib/components/UpdateOffer.svelte";
   import Splash from "./lib/screens/Splash.svelte";
   import Unlock from "./lib/screens/Unlock.svelte";
   import Vault from "./lib/screens/Vault.svelte";
@@ -37,6 +40,22 @@
   let approving: AgentRequest | null = $state(null);
   /** Requests whose approval screen was closed: not opened again. */
   const closed = new Set<string>();
+
+  /** A newer version, found when the application opened, until dismissed. */
+  let offer: Extract<UpdateStatus, { status: "available" }> | null = $state(null);
+
+  // Once the first screen is drawn, as zp-update checks when ZeroPass opens:
+  // not if that is turned off, nor within 20 hours of the last check
+  // (docs/spec/update.md §8). What fails is not shown: the settings screen
+  // checks on request.
+  async function checkForUpdates() {
+    try {
+      const found = await updates.check(true);
+      if (found.status === "available") offer = found;
+    } catch {
+      // Nothing to offer.
+    }
+  }
   let hardware = $derived(
     status !== null &&
       (domainState(status, "totp")?.available === true ||
@@ -124,7 +143,7 @@
     if (screen !== "loading" && !reportedReady) {
       reportedReady = true;
       requestAnimationFrame(() => {
-        void api.uiReady();
+        void api.uiReady().then(checkForUpdates);
       });
     }
   });
@@ -152,6 +171,12 @@
   <Vault {status} {info} onlock={() => void lockAll()} onchanged={() => void refresh()} />
 {/if}
 
+{#if offer}
+  <aside class="card update" aria-label="Update">
+    <UpdateOffer version={offer.version} notes={offer.notes} ondismiss={() => (offer = null)} />
+  </aside>
+{/if}
+
 {#if approving}
   {#key approving.id}
     <AgentApproval
@@ -169,6 +194,16 @@
     display: grid;
     place-items: center;
     padding: 24px;
+  }
+
+  /* Over the window, in a corner: what is under it stays where it is. */
+  .update {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 10;
+    width: min(400px, calc(100% - 32px));
+    padding: 16px;
   }
 
   .panel {

@@ -200,7 +200,7 @@ impl Report {
             }
             Report::Off => "Checking for updates when ZeroPass opens is turned off.".to_owned(),
             Report::Skipped => "ZeroPass checked for updates less than 20 hours ago.".to_owned(),
-            Report::Error { error, .. } => format!("cannot check for updates: {error}"),
+            Report::Error { error, .. } => format!("ZeroPass cannot check for updates: {error}"),
         }
     }
 
@@ -359,31 +359,52 @@ fn install_newer(installed: &semver::Version) -> ExitCode {
             };
         }
     };
+    let version = found.version.clone();
+    // Whoever reads this (the desktop application shows it as it is) learns
+    // what did not happen, and why.
+    let not_installed = |why: &str| {
+        let _ = writeln!(
+            io::stderr(),
+            "zp-update: ZeroPass {version} was not installed: {why}"
+        );
+    };
     let dir = match update_dir() {
         Ok(dir) => dir,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "zp-update: {error}");
+            not_installed(&error);
             return ExitCode::FAILURE;
         }
     };
-    let _ = writeln!(io::stdout(), "Downloading ZeroPass {}.", found.version);
+    let _ = writeln!(io::stdout(), "Downloading ZeroPass {version}.");
     let setup = match install::download(&found, &dir) {
         Ok(setup) => setup,
         Err(error) => {
-            let _ = writeln!(io::stderr(), "zp-update: {error}");
+            not_installed(&error);
             return ExitCode::FAILURE;
         }
     };
     let _ = writeln!(
         io::stdout(),
         "Starting the setup. It asks Windows for administrator rights, then ends the programs of ZeroPass \
-         (this one too) and installs ZeroPass {}.",
-        found.version
+         (this one too) and installs ZeroPass {version}."
     );
+    // The setup's exit codes: 0 installed, 1 failed (it showed why), 2 the
+    // user did not give administrator rights.
     match install::run_checked(&found, &setup) {
-        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Ok(0) => {
+            let _ = writeln!(io::stdout(), "ZeroPass {version} is installed.");
+            ExitCode::SUCCESS
+        }
+        Ok(2) => {
+            not_installed("Windows did not get administrator rights");
+            ExitCode::from(2)
+        }
+        Ok(code) => {
+            not_installed(&format!("the setup stopped with exit code {code}"));
+            ExitCode::FAILURE
+        }
         Err(error) => {
-            let _ = writeln!(io::stderr(), "zp-update: {error}");
+            not_installed(&error);
             ExitCode::FAILURE
         }
     }

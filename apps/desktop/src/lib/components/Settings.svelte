@@ -1,13 +1,20 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+
   import {
     errorMessage,
     isCommandError,
     items,
     MIN_MASTER_PASSWORD_CHARS,
+    updates,
+    updateWords,
     type AppInfo,
     type Status,
+    type UpdateSettings,
+    type UpdateStatus,
   } from "../api";
   import Transfer from "./Transfer.svelte";
+  import UpdateOffer from "./UpdateOffer.svelte";
 
   let {
     status,
@@ -75,6 +82,49 @@
           : errorMessage(caught);
     } finally {
       passwordBusy = false;
+    }
+  }
+
+  // Updates (docs/spec/update.md §8). `undefined` until known, `null`
+  // without zp-update.
+  let updateSettings: UpdateSettings | null | undefined = $state(undefined);
+  let updateBusy = $state(false);
+  let checking = $state(false);
+  let updateError = $state("");
+  let checked: UpdateStatus | null = $state(null);
+
+  onMount(() => {
+    updates
+      .settings()
+      .then((found) => (updateSettings = found))
+      .catch((caught) => {
+        updateSettings = null;
+        updateError = errorMessage(caught);
+      });
+  });
+
+  async function setAutomatic(automatic: boolean) {
+    updateBusy = true;
+    updateError = "";
+    try {
+      updateSettings = await updates.settings(automatic);
+    } catch (caught) {
+      updateError = errorMessage(caught);
+    } finally {
+      updateBusy = false;
+    }
+  }
+
+  async function checkNow() {
+    checking = true;
+    updateError = "";
+    checked = null;
+    try {
+      checked = await updates.check(false);
+    } catch (caught) {
+      updateError = errorMessage(caught);
+    } finally {
+      checking = false;
     }
   }
 </script>
@@ -157,6 +207,44 @@
   <Transfer {onchanged} />
 
   <section class="card block">
+    <h3>Updates</h3>
+    {#if updateSettings === null}
+      <p class="muted">This build of ZeroPass does not check for updates.</p>
+    {:else if updateSettings}
+      <label class="check">
+        <input
+          type="checkbox"
+          checked={updateSettings.automatic}
+          disabled={updateBusy}
+          onchange={(event) => void setAutomatic(event.currentTarget.checked)}
+        />
+        Check for updates when ZeroPass opens
+      </label>
+      <p class="muted small">
+        At most once in 20 hours, ZeroPass asks GitHub for the update
+        information of its latest release, which the project's owner signs.
+        GitHub sees this computer's address and the version installed;
+        nothing about your vault leaves this computer.
+      </p>
+      <div>
+        <button class="button" onclick={() => void checkNow()} disabled={checking}>
+          {checking ? "Checking…" : "Check now"}
+        </button>
+      </div>
+      {#if checked?.status === "available"}
+        <UpdateOffer version={checked.version} notes={checked.notes} />
+      {:else if checked}
+        <p class="notice" class:error={checked.status === "error"} class:info={checked.status !== "error"} role="status">
+          {updateWords(checked)}
+        </p>
+      {/if}
+    {/if}
+    {#if updateError}
+      <p class="notice error" role="alert">{updateError}</p>
+    {/if}
+  </section>
+
+  <section class="card block">
     <h3>About</h3>
     <dl>
       <dt>Version</dt>
@@ -205,6 +293,12 @@
 
   .small {
     font-size: 12px;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
 
   dl {
