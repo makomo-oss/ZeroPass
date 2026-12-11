@@ -263,6 +263,11 @@ jobs:
       - name: Build the package (unsigned)
         shell: pwsh
         run: ./scripts/package-windows.ps1
+      # The comparison of a signed release with a local build leaves out the
+      # signatures, and nothing else (ADR-0015).
+      - name: Compare a signed copy with the package
+        shell: pwsh
+        run: ./scripts/test-compare-packages.ps1 -Package (Get-ChildItem target/package -Directory | Select-Object -First 1).FullName
       # The runner is a fresh machine: install, start at "logon", use and
       # remove ZeroPass (P3-07). The runner is an administrator, as the
       # installer needs; what a standard user meets under Program Files is

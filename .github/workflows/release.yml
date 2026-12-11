@@ -1,0 +1,205 @@
+name: Release
+
+# Builds the Windows package of a release, builds it again on another machine
+# and in another directory to check that the files come out the same, writes
+# the software bills of materials, and makes a draft GitHub release whose
+# files carry provenance attestations (docs/adr/0015-releases-and-updates.md).
+#
+# A tag v<version> (the workspace version) makes a draft release; the owner
+# reads it and publishes it. This workflow never publishes a release, and
+# holds no signing key.
+#
+# The other runs (by hand, weekly, and on pull requests that change how a
+# release is built) do everything but the release, so that a build that stops
+# being reproducible shows up before a release needs it.
+#
+# Only GitHub's own actions are used, pinned to commits. Nothing is restored
+# from a cache: a release is built from nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/release-notes.md
+      - scripts/package-windows.ps1
+      - scripts/compare-packages.ps1
+      - scripts/sbom.sh
+      - rust-toolchain.toml
+      - Cargo.toml
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: build the Windows package
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the tag against the workspace version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $version = ($metadata.packages | Where-Object { $_.name -eq 'zp-cli' }).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "the tag $env:GITHUB_REF_NAME is not v$version, the version in Cargo.toml"
+          }
+      # Unsigned until the project has a code-signing certificate (ADR-0015).
+      - name: Build the package
+        shell: pwsh
+        run: ./scripts/package-windows.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: package
+          path: |
+            target/package/*.zip
+            target/package/*.buildinfo.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  rebuild:
+    name: build again elsewhere, and compare
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: first
+      # Build with the Node.js the first build names, as anyone who checks a
+      # release does: runners of the same image do not all hold the same one.
+      # Rust is fixed by rust-toolchain.toml; the C/C++ build tools are the
+      # runner's.
+      - name: Read the first build's tools
+        id: first
+        shell: pwsh
+        run: |
+          $info = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath first -Filter *.buildinfo.txt)[0].FullName
+          $node = @($info | Where-Object { $_ -match '^node: v\d+\.\d+\.\d+,' })
+          if ($node.Count -ne 1) { throw 'the build information names no Node.js version' }
+          $null = $node[0] -match '^node: v(\d+\.\d+\.\d+),'
+          "node=$($Matches[1])" >> $env:GITHUB_OUTPUT
+      # Another machine, and another directory than the first build's.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          path: second/copy
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.first.outputs.node }}
+      - name: Build the package
+        shell: pwsh
+        working-directory: second/copy
+        run: ./scripts/package-windows.ps1
+      - name: Compare the two packages
+        shell: pwsh
+        working-directory: second/copy
+        run: |
+          $first = Join-Path $env:GITHUB_WORKSPACE 'first'
+          $a = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath $first -Filter *.buildinfo.txt)[0].FullName
+          $b = Get-Content -LiteralPath @(Get-ChildItem -LiteralPath target/package -Filter *.buildinfo.txt)[0].FullName
+          $source = @($a | Where-Object { $_ -like 'source: *' })
+          if ($source.Count -ne 1 -or $b -notcontains $source[0]) { throw 'the two builds are not of the same commit' }
+          # Tools that differ (the runner's C/C++ build tools, say) are worth
+          # knowing, but what has to be the same is the files.
+          $difference = Compare-Object $a $b
+          if ($difference) {
+            Write-Host 'the build information differs (<= the first build, => this one):'
+            $difference | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
+          }
+          $zip = @(Get-ChildItem -LiteralPath $first -Filter *.zip)[0].FullName
+          $package = @(Get-ChildItem -LiteralPath target/package -Directory)[0].FullName
+          ./scripts/compare-packages.ps1 -Reference $zip -Candidate $package
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  sbom:
+    name: software bills of materials
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --version 0.5.10 --locked
+      - name: Write the SBOMs
+        run: |
+          version="$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "zp-cli") | .version')"
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" bash scripts/sbom.sh sbom
+          (cd sbom && zip -X -q "../ZeroPass-$version-sbom.zip" ./*.cdx.json)
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom
+          path: ZeroPass-*-sbom.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: draft the release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [package, rebuild, sbom]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Make the draft release.
+      contents: write
+      # Sign the attestations with a short-lived Sigstore certificate.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/release-notes.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Checksums
+        working-directory: assets
+        run: |
+          sha256sum -- * > ../SHA256SUMS
+          mv ../SHA256SUMS .
+          cat SHA256SUMS
+      - name: Attest where the files come from
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: assets/SHA256SUMS
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          sed "s/{version}/$version/g" .github/release-notes.md > notes.md
+          prerelease=()
+          if [[ "$version" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "ZeroPass $version" --notes-file notes.md "${prerelease[@]}" assets/*
