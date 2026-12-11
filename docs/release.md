@@ -10,7 +10,7 @@ ADR-0015 と ADR-0016 の決定を、所有者が行う操作の順に並べた�
 | 項目 | 操作 | なぜ |
 |---|---|---|
 | 非公開の脆弱性報告 | リポジトリの Settings の「Code security」で「Private vulnerability reporting」を有効にする | `SECURITY.md` が案内する窓口。2026-12-11 に有効にした |
-| 更新の署名鍵 | minisign を入れ（`winget install jedisct1.minisign`）、`minisign -G -p minisign.pub -s "$env:USERPROFILE\.minisign\minisign.key"` で鍵を作る（パスワードを付ける）。秘密鍵のファイルとパスワードは、オフラインの控え（暗号化した USB メモリなど）も持ち、GitHub には置かない。`minisign.pub` の 2 行目（`RW` で始まる）を `bins/zp-update/src/keys.rs` の `PUBLIC_KEY`（`Some("RW…")`）に書き、README の「Releases and updates」の、鍵がまだないと書いた段落をこの公開鍵に置き換え、PR にしてマージする | アプリは、この鍵の署名がある更新だけを知らせる（`update.md` §7）。鍵がなければ更新を確かめられない。失えば、入っている版は新しい版を知らせなくなる |
+| 更新の署名鍵 | minisign を入れ（`winget install jedisct1.minisign`）、`minisign -G -E -p "$env:USERPROFILE\.minisign\minisign.pub" -s "$env:USERPROFILE\.minisign\minisign.key"` で鍵を作る（パスワードを付ける。minisign 2 は `-E` がないと SLH-DSA の鍵を作り、`zp-update` は受け入れない）。秘密鍵のファイルとパスワードは、オフラインの控え（暗号化した USB メモリなど）も持ち、GitHub には置かない。`minisign.pub` の 2 行目（`RW` で始まる）を `bins/zp-update/src/keys.rs` の `PUBLIC_KEY`（`Some("RW…")`）に書き、README の「Releases and updates」の、鍵がまだないと書いた段落をこの公開鍵に置き換え、PR にしてマージする。2026-12-11 に minisign 2.0.1 で作り、公開鍵を入れた（鍵 ID `6986E5707040B376`） | アプリは、この鍵の署名がある更新だけを知らせる（`update.md` §7）。鍵がなければ更新を確かめられない。失えば、入っている版は新しい版を知らせなくなる |
 | 所有者のアカウント | 多要素認証（パスキーかセキュリティキー）を確かめる | アカウントを乗っ取った者はリリースを作れる（脅威モデル §5.11） |
 | タグの保護（任意） | ルールセットで、`v*` のタグを作れるのを所有者だけにする | タグがリリースのワークフローを動かす |
 | コード署名 | 証明書の経路を選ぶ（ADR-0015 の 4。推奨は SignPath Foundation への申請）。得たら、ワークフローに署名の手順を加える | それまでのリリースは署名のないベータ |

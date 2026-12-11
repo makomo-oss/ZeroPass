@@ -1,6 +1,6 @@
 # 配布と更新（Windows）
 
-- 版: 1.2（2026-12-11、P8-08）
+- 版: 1.3（2026-12-11、所有者の鍵）
 - 関連: [ADR-0016](../adr/0016-setup-and-update-checks.md)、[ADR-0015](../adr/0015-releases-and-updates.md)、[ADR-0008](../adr/0008-windows-installation.md)、[脅威モデル](../threat-model.md) §5.11
 
 Windows 版をどう入れ、どう更新するか。セットアップの exe（`zp-setup`）、1 行のインストール、リリースに置く更新の情報（`update.json`）とその署名、更新を確かめるプログラム（`zp-update`）、デスクトップアプリでの知らせ方を定める。
@@ -189,7 +189,7 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 
 ## 7. 署名の鍵と所有者の手順
 
-- 初めに 1 度: minisign（`winget install jedisct1.minisign`）の `minisign -G -p minisign.pub -s "$env:USERPROFILE\.minisign\minisign.key"`（PowerShell）で鍵を作る（パスワードで暗号化する）。秘密鍵は所有者の PC にだけ置き、パスワードとともにオフラインの控えを持つ。公開鍵（`minisign.pub` の 2 行目）を `bins/zp-update/src/keys.rs` の `PUBLIC_KEY` と README に書く。鍵がない間、`zp-update` は `no-key` を返し、何も知らせない。
+- 初めに 1 度: minisign（`winget install jedisct1.minisign`）の `minisign -G -E -p "$env:USERPROFILE\.minisign\minisign.pub" -s "$env:USERPROFILE\.minisign\minisign.key"`（PowerShell）で Ed25519 の鍵を作る（パスワードで暗号化する。minisign 2 は `-E` がないと SLH-DSA の鍵を作るが、`zp-update` は Ed25519 だけを受け入れる。§5.2）。秘密鍵は所有者の PC にだけ置き、パスワードとともにオフラインの控えを持つ。公開鍵（`minisign.pub` の 2 行目）を `bins/zp-update/src/keys.rs` の `PUBLIC_KEY` と README に書く。鍵がない間、`zp-update` は `no-key` を返し、何も知らせない。2026-12-11 に作り、公開鍵（鍵 ID `6986E5707040B376`）を入れた。
 - リリースごと: ワークフローが下書きを作った後、所有者の PC で `scripts/sign-update.ps1 -Tag v<版>` が次を行う。所有者はそれから公開する（`docs/release.md` §4）。
   1. 下書きの `update.json` と `SHA256SUMS` を取ってくる（`gh`）。
   2. `update.json` を見せ、`SHA256SUMS` が挙げるファイルであること、この版のセットアップを、`SHA256SUMS` の SHA-256 と下書きのファイルの大きさで挙げていることを確かめる。
@@ -214,3 +214,4 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 | 1.0 | 2026-12-11 | P8-06 | 初版 |
 | 1.1 | 2026-12-11 | P8-07 | セットアップと 1 行のインストールを作って決めたこと: `--extract`、知らない引数、すでに管理者の権限で動いているとき、`-NonInteractive`、パスの確かめ方（末尾、装置の名前、順序）、ビルドでの確かめ方と署名したときの比べ方、インストーラーに渡すモジュールの場所（§3）。1 行のインストールは `--quiet` で実行し、`gh` はサインインしているときだけ使う（§4） |
 | 1.2 | 2026-12-11 | P8-08 | `zp-update` とデスクトップアプリを作って決めたこと: `install` はインストーラーに終わらされること、セットアップに標準入出力を渡さないこと、言葉と終了コード（§6.4）。WinHTTP と硬化の確かめ方（§6.7）。鍵の作り方、`sign-update.ps1` の確かめ方、鍵を替えるとき（§7）。知らせの出し方、`install` の前にクリップボードを消すこと、設定の画面、`not-checked`（§8） |
+| 1.3 | 2026-12-11 | — | 所有者の鍵を作った。minisign 2 では `-G -E` で Ed25519 の鍵を作ること（§7） |
