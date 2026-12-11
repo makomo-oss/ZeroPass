@@ -9,6 +9,7 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 | [threat-model.md](threat-model.md) | 1.3 | 脅威モデル: 守る資産、攻撃者、信頼境界、目標と対策、範囲外、未解決事項、残存リスク |
 | [adr/](adr/README.md) | — | 設計判断の記録（ADR-0001〜） |
 | [audit.md](audit.md) | — | 外部のセキュリティ監査の依頼書（英語）: 範囲、問い、範囲外、未決の事項（P8-02） |
+| [ai-review/](ai-review/README.md) | — | AI によるセキュリティレビュー（外部監査ではない）: 方法、レビュアーへの指示、範囲、プロンプト（P8-02 の前に） |
 | [release.md](release.md) | — | リリースの手順（保守者向け）: 最初の準備、版、タグ、下書きの確かめ方、ストア、セキュリティの修正 |
 | [poc-report.md](poc-report.md) | 1.0 | Phase 1・2 の PoC の結果と G-01 の判断 |
 

@@ -1,7 +1,8 @@
 # External security audit: scope and brief
 
 - Status: **no audit has taken place yet.** This brief is for the auditors the owner engages (`.claude/PLAN.md`, P8-02).
-- Prepared: 2026-12-11, from the threat model 1.2 and the specifications as of P8-01 to P8-05.
+- Prepared: 2026-12-11, from the threat model 1.2 and the specifications as of P8-01 to P8-05. Updated 2026-12-12 for the setup and the update checks (P8-06 to P8-08).
+- Before the audit, AI agents of other models than the one that wrote most of ZeroPass review it ([ai-review](ai-review/README.md), in Japanese). That is not an audit; its results, once the findings are fixed, will be given to the auditors.
 
 ZeroPass is a password, one-time code (TOTP) and passkey manager without a server: each device holds the whole vault, and devices sync with each other directly over the local network or Bluetooth. [How ZeroPass protects your vault](user/security.md) is the overview to read first.
 
@@ -52,6 +53,12 @@ Fuzz targets exist for the envelope, item decoding and `otpauth://` parsing (`fu
 ### 4. Build and release
 
 Reproducible builds, artifact attestations, SBOMs and the release workflow ([ADR-0015](adr/0015-releases-and-updates.md), `.github/workflows/release.yml`); dependency policy (`deny.toml`, `scripts/check-offline-deps.sh`).
+
+Distribution and updates ([ADR-0016](adr/0016-setup-and-update-checks.md), [update.md](spec/update.md)):
+
+- `bins/zp-setup`: a setup exe that carries the package, starts itself again with administrator rights, unpacks into a folder under Program Files and runs the installer there. `packaging/windows/install-zeropass.ps1`: the one-line installation, which checks the setup's SHA-256 and attestation.
+- `bins/zp-update`: the only networked program besides the sync daemon, without a vault. It reads `update.json` and its minisign signature (Ed25519, the owner's key, kept on the owner's PC) from the latest release over WinHTTP, offers only a newer version, and runs a downloaded setup after checking its size and SHA-256 while holding the file. `scripts/sign-update.ps1`: the owner's signing step.
+- The [threat model](threat-model.md)'s boundary B10 (threat-model.md §4) and threat-model.md §5.11.
 
 ### Out of scope
 
