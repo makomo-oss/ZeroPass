@@ -39,7 +39,7 @@ In order of priority.
 | `crates/zp-passkey`, `crates/zp-origin` | The authenticator; origin and relying party ID matching |
 | `crates/zp-transport` | mDNS, TCP and BLE transports |
 
-Fuzz targets exist for the envelope, item decoding and `otpauth://` parsing (`fuzz/`); they are run by hand, not in CI.
+Fuzz targets exist for the envelope, item decoding and `otpauth://` parsing (`fuzz/`). CI runs each for ten minutes a week, and on pull requests that change them (`.github/workflows/fuzz.yml`).
 
 ### 3. Local attack surface
 
