@@ -80,7 +80,7 @@ $marked = @(Get-ChildItem -LiteralPath $destination -Recurse -File | Where-Objec
     Get-Item -LiteralPath $_.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue
 })
 Assert ($marked.Count -eq 0) 'the installed files do not carry the mark of the web'
-foreach ($name in 'zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe', 'zp-broker.exe', 'uninstall.ps1') {
+foreach ($name in 'zeropass.exe', 'zp-cli.exe', 'zp-vaultd.exe', 'zp-syncd.exe', 'zp-keyagent.exe', 'zp-autostart.exe', 'zp-nmh.exe', 'zp-broker.exe', 'zp-update.exe', 'uninstall.ps1') {
     Assert (Test-Path (Join-Path $destination $name)) "$name is installed"
 }
 $run = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run').ZeroPass
@@ -163,6 +163,20 @@ if (-not $app.WaitForExit(60000)) {
 }
 Assert ((Test-Path $startup) -and ((Get-Content -LiteralPath $startup -Raw) -match '^\d+')) "the desktop application started and drew its first screen ($((Get-Content -LiteralPath $startup -Raw).Trim()) ms on this runner)"
 
+# 4c. The update checks (docs/spec/update.md, section 6): zp-update runs from
+#     the installation, hardens itself without a warning and keeps its
+#     settings per user. It is not asked to check: CI does not ask GitHub.
+$updater = Join-Path $destination 'zp-update.exe'
+$updaterErrors = Join-Path $env:TEMP 'zp-update-errors.txt'
+$shown = & $updater settings --json 2> $updaterErrors
+Assert ($LASTEXITCODE -eq 0 -and ($shown | ConvertFrom-Json).automatic -eq $true) 'zp-update runs from the installation, with the update checks on'
+Assert ((Get-Item -LiteralPath $updaterErrors).Length -eq 0) "it hardens itself without a warning $(Get-Content -LiteralPath $updaterErrors -Raw)"
+$shown = & $updater settings --automatic off --json
+Assert (($shown | ConvertFrom-Json).automatic -eq $false) 'the update checks can be turned off'
+$shown = & $updater auto --json
+Assert (($shown | ConvertFrom-Json).status -eq 'off') 'then ZeroPass does not check when it opens'
+& $updater settings --automatic on | Out-Null
+
 # 5. Installing again over the running programs replaces them. This time with
 #    the one-line installation of the release, which downloads the setup (here
 #    it is copied) and runs it quietly (docs/spec/update.md, sections 3, 4).
@@ -178,6 +192,10 @@ function Invoke-WebRequest([string]$Uri, [string]$OutFile, [switch]$UseBasicPars
 # Without the GitHub CLI's sign-in: the CI build has no attestation to check.
 Remove-Item -LiteralPath Env:GH_TOKEN, Env:GITHUB_TOKEN -ErrorAction SilentlyContinue
 $version = (Get-Content -LiteralPath (Join-Path $Package 'VERSION') -Raw).Trim()
+$updateInfo = Get-Content -LiteralPath (Join-Path (Split-Path -Parent $Package) 'update.json') -Raw | ConvertFrom-Json
+$named = $updateInfo.'windows-x64'
+Assert ($updateInfo.format -eq 1 -and $updateInfo.version -eq $version -and $named.file -eq "$packageName-setup.exe") 'the update information names the setup of this version'
+Assert ($named.size -eq (Get-Item -LiteralPath $setupFile).Length -and $named.sha256 -ceq (Get-FileHash -LiteralPath $setupFile -Algorithm SHA256).Hash.ToLowerInvariant()) 'with its size and SHA-256'
 $said = Invoke-Expression (Get-Content -LiteralPath $oneLine -Raw) 6>&1 | Out-String
 Write-Host $said
 Assert ($script:downloads.Count -eq 1 -and $script:downloads[0] -eq "https://github.com/makomo-oss/ZeroPass/releases/download/v$version/$packageName-setup.exe") 'the one-line installation downloads the setup of its release'

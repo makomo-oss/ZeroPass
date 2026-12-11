@@ -28,6 +28,7 @@ on:
       - scripts/package-windows.ps1
       - scripts/compare-packages.ps1
       - bins/zp-setup/**
+      - bins/zp-update/**
       - packaging/windows/install-zeropass.ps1
       - scripts/sbom.sh
       - rust-toolchain.toml
@@ -80,6 +81,7 @@ jobs:
             target/package/*.buildinfo.txt
             target/package/*-setup.exe
             target/package/install-zeropass.ps1
+            target/package/update.json
           if-no-files-found: error
           retention-days: 7
 
@@ -138,9 +140,9 @@ jobs:
           $package = @(Get-ChildItem -LiteralPath target/package -Directory)[0].FullName
           ./scripts/compare-packages.ps1 -Reference $zip -Candidate $package
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          # The setup and the one-line installation script, byte for byte
-          # (neither build is signed).
-          foreach ($pattern in '*-setup.exe', 'install-zeropass.ps1') {
+          # The setup, the one-line installation script and the update
+          # information, byte for byte (neither build is signed).
+          foreach ($pattern in '*-setup.exe', 'install-zeropass.ps1', 'update.json') {
             $a = @(Get-ChildItem -LiteralPath $first -File -Filter $pattern)
             $b = @(Get-ChildItem -LiteralPath target/package -File -Filter $pattern)
             if ($a.Count -ne 1 -or $b.Count -ne 1) { throw "expected one $pattern in each build" }
