@@ -51,7 +51,7 @@ ZeroPass-<版>-windows-x64-setup.exe --extract <ディレクトリ>
 3. 管理者の権限で動く側:
    1. `%ProgramFiles%\ZeroPass Setup\` の下に、新しいディレクトリ（名前は乱数）を作る。Program Files の下なので、アクセス権を受け継ぎ、利用者は読めるが書き換えられない。すでにあれば作り直さず、失敗とする。
    2. 中身（§3.3）をそこに取り出す。
-   3. `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <そこ>\install.ps1` を実行する（標準入力は空。`install.ps1` は何も尋ねない）。`--quiet` でなければ、新しいコンソールの窓（題は「ZeroPass setup」）で実行し、失敗したら Enter を待つ。`--quiet` なら、標準出力と標準エラーを `%ProgramFiles%\ZeroPass Setup\setup.log` に書く。
+   3. `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File <そこ>\install.ps1` を実行する（標準入力は空。`install.ps1` は何も尋ねない）。モジュールの場所（`PSModulePath`）は `%SystemRoot%\System32\WindowsPowerShell\v1.0\Modules` にする。セットアップを起動したプログラムのものは渡さない。PowerShell 7 のものだと、Windows PowerShell は PowerShell 7 のモジュールを読もうとして失敗する。また、管理者の権限で動くインストーラーが、利用者のドキュメントのフォルダーにあるモジュールを読まないようにする。`--quiet` でなければ、新しいコンソールの窓（題は「ZeroPass setup」）で実行し、失敗したら Enter を待つ。`--quiet` なら、標準出力と標準エラーを `%ProgramFiles%\ZeroPass Setup\setup.log` に書く。
    4. 取り出したディレクトリを消す。`setup.log` は失敗したときだけ残し、ほかに何も残らなければ `%ProgramFiles%\ZeroPass Setup\` も消す（`uninstall.ps1` も消す）。
    5. 入れば 0、失敗すれば 1 で終わる。
 4. 権限のない側: 入ったなら、`--quiet` でも `--no-launch` でもなければ、ZeroPass を開くかを尋ね、開くなら `%ProgramFiles%\ZeroPass\zeropass.exe` を権限のないまま起動する。管理者の権限で動いた側が 1 で終わったなら、理由はそちらが伝えている。ほかの終了コードなら、思わぬ形で止まったと伝える。
@@ -201,4 +201,4 @@ WinHTTP を使う。HTTPS だけで、転送には従うが、HTTPS から HTTP 
 | 版 | 日付 | タスク | 内容 |
 |---|---|---|---|
 | 1.0 | 2026-12-11 | P8-06 | 初版 |
-| 1.1 | 2026-12-11 | P8-07 | セットアップと 1 行のインストールを作って決めたこと: `--extract`、知らない引数、すでに管理者の権限で動いているとき、`-NonInteractive`、パスの確かめ方（末尾、装置の名前、順序）、ビルドでの確かめ方と署名したときの比べ方（§3）。1 行のインストールは `--quiet` で実行し、`gh` はサインインしているときだけ使う（§4） |
+| 1.1 | 2026-12-11 | P8-07 | セットアップと 1 行のインストールを作って決めたこと: `--extract`、知らない引数、すでに管理者の権限で動いているとき、`-NonInteractive`、パスの確かめ方（末尾、装置の名前、順序）、ビルドでの確かめ方と署名したときの比べ方、インストーラーに渡すモジュールの場所（§3）。1 行のインストールは `--quiet` で実行し、`gh` はサインインしているときだけ使う（§4） |

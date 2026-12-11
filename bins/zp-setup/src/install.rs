@@ -215,11 +215,12 @@ fn install_from(work: &Path, output: &mut Output) -> Result<(), String> {
 }
 
 /// Runs the package's installer with Windows PowerShell, from where Windows
-/// keeps it.
+/// keeps it, and with its own modules only.
 fn run_installer(dir: &Path, output: &mut Output) -> Result<(), String> {
-    let powershell = windows::system_directory()
+    let windows_powershell = windows::system_directory()
         .map_err(|e| format!("cannot find the system directory: {e}"))?
-        .join(r"WindowsPowerShell\v1.0\powershell.exe");
+        .join(r"WindowsPowerShell\v1.0");
+    let powershell = windows_powershell.join("powershell.exe");
     let mut command = Command::new(&powershell);
     command
         .args([
@@ -231,6 +232,11 @@ fn run_installer(dir: &Path, output: &mut Output) -> Result<(), String> {
         ])
         .arg(dir.join(payload::INSTALLER))
         .current_dir(dir)
+        // Not the module path of the program that started the setup: that of
+        // PowerShell 7 leads Windows PowerShell to PowerShell 7's own modules,
+        // which it cannot load; and an installer that runs as administrator
+        // has no use for the modules in the user's documents.
+        .env("PSModulePath", windows_powershell.join("Modules"))
         .stdin(Stdio::null());
     match output {
         // The console window's own output.
