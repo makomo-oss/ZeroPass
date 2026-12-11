@@ -6,7 +6,7 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 
 | 文書 | 版 | 内容 |
 |---|---|---|
-| [threat-model.md](threat-model.md) | 1.2 | 脅威モデル: 守る資産、攻撃者、信頼境界、目標と対策、範囲外、未解決事項、残存リスク |
+| [threat-model.md](threat-model.md) | 1.3 | 脅威モデル: 守る資産、攻撃者、信頼境界、目標と対策、範囲外、未解決事項、残存リスク |
 | [adr/](adr/README.md) | — | 設計判断の記録（ADR-0001〜） |
 | [audit.md](audit.md) | — | 外部のセキュリティ監査の依頼書（英語）: 範囲、問い、範囲外、未決の事項（P8-02） |
 | [release.md](release.md) | — | リリースの手順（保守者向け）: 最初の準備、版、タグ、下書きの確かめ方、ストア、セキュリティの修正 |
@@ -40,6 +40,7 @@ ZeroPass の設計・仕様・判断の記録。実装はこれらに従い、�
 | [export.md](spec/export.md) | 1.0 | 暗号化エクスポートとインポート | `crates/zp-vault`、`crates/zp-import` |
 | [broker.md](spec/broker.md) | 1.0 | Agent Broker（MCP）、承認、ZeroPass によるログイン、監査ログ | `bins/zp-broker`、`bins/zp-vaultd` |
 | [android.md](spec/android.md) | 1.1 | Android アプリ（分離プロセス、Keystore、同期、自動入力、Credential Manager） | `apps/android`、`crates/zp-ffi` |
+| [update.md](spec/update.md) | 1.0 | 配布と更新（Windows）: セットアップの exe、1 行のインストール、更新の情報と署名、更新の確認 | `bins/zp-setup`、`bins/zp-update`、`packaging/windows` |
 
 版の付け方: G-01（2026-11-14）で凍結した仕様（crypto・sync・pairing・lan・ble）は、互換性のない変更を形式やプロトコルのバージョンを上げて行う。凍結の後の追加は、各仕様の末尾の改訂履歴にある。ほかの仕様は P8-01 で 1.0 とした。
 
