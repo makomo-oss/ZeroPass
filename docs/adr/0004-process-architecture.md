@@ -43,3 +43,11 @@
 - syncd・broker・nmh・UI のいずれが侵害されても、金庫鍵は直接漏れない。
 - プロセス間通信とデーモン管理（起動、単一インスタンス、更新）の実装コストが増える。
 - OS ごとのサンドボックス実装が必要で、Windows での実現方式は P3-03 で実証する（脅威モデル §8-1）。
+
+## 追記（2026-12-11、P8-01: 後の決定との対応）
+
+- 表の後に加わった実行ファイル: `zp-keyagent`（鍵エージェント。ネットワークなし、金庫鍵を持たない。Windows Hello の署名だけを行い、サンドボックスの外で動く。[ADR-0007](0007-domain-processes-and-key-agent.md)）、`zp-autostart`（ログオン時にデーモンを起動するだけ。[ADR-0008](0008-windows-installation.md)）、デスクトップアプリ `zeropass`（L2。[ADR-0009](0009-desktop-application.md)）。
+- 1 の OS: Windows は capability のない AppContainer（[ADR-0006](0006-windows-sandbox.md)）、Linux は seccomp と Landlock（P6-10）。macOS は保留（P6-09）。
+- 2 の署名による検証は P8-03 で扱う。それまでは実行ファイルのパスと、管理者だけが書き換えられるインストール先（ADR-0008）。
+- 4: P3-04 で実施（ADR-0007）。Android は 1 つの分離プロセス（[ADR-0012](0012-android-vault-process.md)）。iOS は保留。
+- 「結果」の Windows での実現方式は P3-03 で実証した（脅威モデル §8 の 1）。

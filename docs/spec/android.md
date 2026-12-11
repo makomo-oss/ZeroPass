@@ -1,6 +1,6 @@
 # ZeroPass Android アプリ仕様（android.md）
 
-- 版: 0.1（ドラフト）
+- 版: 1.0（2026-12-11、P8-01 で実装と突き合わせて確定した。以後の変更は版を上げ、末尾の改訂履歴に記録する）
 - 関連: [ADR-0004](../adr/0004-process-architecture.md)、[ADR-0012](../adr/0012-android-vault-process.md)、`ipc.md` §14、`ble.md`、`lan.md`、`crypto.md` §7
 - 実装: `apps/android`、`crates/zp-ffi`（UniFFI）、`bins/zp-vaultd`（金庫の処理）
 
@@ -128,3 +128,10 @@ Jetpack Compose の 1 つの画面（`MainActivity`）で、金庫の状態に�
 - **作成**: パスキーの作成（許可リストのブラウザ）とパスワードの保存に「ZeroPass」の保存先を出し、選ばれたら `CredentialActivity` で作る（パスキーは Keystore の確認、パスワードは施錠中なら解錠）。
 - 応答は WebAuthn の `RegistrationResponseJSON`・`AuthenticationResponseJSON`。ブラウザが `clientDataHash` を渡したときは、応答の clientDataJSON はブラウザが自分のもので置き換える（`passkey.md` §11）。`authenticatorAttachment` は `platform`、`transports` は `internal` と `hybrid`。
 - **範囲外**: 条件付きの仲介（入力欄でのパスキーの表示）、別の端末を QR で使うハイブリッド、ワンタイムコードの自動入力。
+
+## 7. 改訂履歴
+
+| 版 | 日付 | タスク | 内容 |
+|---|---|---|---|
+| 0.1 | 2026-11-23 | P6-01〜P6-05 | ドラフト（プロセス、金庫ファイル、鍵ストア、画面、同期、自動入力とパスキー）。P7-03・P7-05 で AI の要求の承認と取り消しの画面を加えた |
+| 1.0 | 2026-12-11 | P8-01 | 実装と突き合わせて確定 |
