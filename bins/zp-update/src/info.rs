@@ -103,6 +103,7 @@ fn hex_digit(digit: u8) -> Option<u8> {
 }
 
 /// Lowercase hexadecimal.
+#[cfg(any(windows, test))]
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes

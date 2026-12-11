@@ -32,6 +32,7 @@ use crate::settings::{Due, Settings};
 
 /// Where the update information and its signature are, under the latest
 /// release.
+#[cfg(windows)]
 const LATEST: &str = "/makomo-oss/ZeroPass/releases/latest/download";
 /// A release's page, for its notes.
 const RELEASE_PAGE: &str = "https://github.com/makomo-oss/ZeroPass/releases/tag";
