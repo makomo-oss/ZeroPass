@@ -69,3 +69,6 @@ try {
     }
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }
+# The expected difference above left $LASTEXITCODE at 1, and a pwsh step of
+# GitHub Actions ends with that code: end with success explicitly.
+exit 0
